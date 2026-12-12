@@ -7,14 +7,14 @@
 -- VIEW flowers_status_local дополнительно отдаёт created_at_utc.
 --
 -- МИГРАЦИЯ с предыдущей версии таблицы (если таблица flowers_status уже есть,
--- но без колонок reset_reason, rssi, sunset_mode, nightlight_mode, active_effect):
+-- но без колонок reset_reason, rssi, sunset_mode, active_effect):
 --
 --   ALTER TABLE flowers_status
---     ADD COLUMN reset_reason    VARCHAR(16) NOT NULL DEFAULT 'UNKNOWN' AFTER uptime_s,
---     ADD COLUMN rssi            SMALLINT    NOT NULL DEFAULT 0         AFTER reset_reason,
---     ADD COLUMN sunset_mode     VARCHAR(16) NOT NULL DEFAULT 'OFF'     AFTER sunrise_mode,
---     ADD COLUMN nightlight_mode VARCHAR(16) NOT NULL DEFAULT 'OFF'     AFTER sunset_mode,
---     ADD COLUMN active_effect   VARCHAR(16) NOT NULL DEFAULT 'none'    AFTER nightlight_mode;
+--     MODIFY COLUMN uptime_s BIGINT UNSIGNED NOT NULL COMMENT 'uptime (64-bit), секунды',
+--     ADD COLUMN reset_reason  VARCHAR(16) NOT NULL DEFAULT 'UNKNOWN' AFTER uptime_s,
+--     ADD COLUMN rssi          SMALLINT    NOT NULL DEFAULT 0         AFTER reset_reason,
+--     ADD COLUMN sunset_mode   VARCHAR(16) NOT NULL DEFAULT 'OFF'     AFTER sunrise_mode,
+--     ADD COLUMN active_effect VARCHAR(16) NOT NULL DEFAULT 'none'    AFTER sunset_mode;
 --
 -- Затем выполните блок CREATE OR REPLACE VIEW и блок EVENT ниже.
 --
@@ -32,8 +32,7 @@ CREATE TABLE IF NOT EXISTS flowers_status (
   rssi            SMALLINT         NOT NULL DEFAULT 0 COMMENT 'Wi-Fi RSSI, dBm',
   sunrise_mode    VARCHAR(16)      NOT NULL DEFAULT 'OFF' COMMENT 'OFF / ACTIVE',
   sunset_mode     VARCHAR(16)      NOT NULL DEFAULT 'OFF' COMMENT 'OFF / ACTIVE',
-  nightlight_mode VARCHAR(16)      NOT NULL DEFAULT 'OFF' COMMENT 'OFF / ACTIVE',
-  active_effect   VARCHAR(16)      NOT NULL DEFAULT 'none' COMMENT 'none/breathing/clouds/shimmer/candle/storm/glitch',
+  active_effect   VARCHAR(16)      NOT NULL DEFAULT 'none' COMMENT 'none/breathing/candle/glitch',
   fade_s          DECIMAL(4,2)     NOT NULL COMMENT 'fadeTime, секунды',
   int_s           DECIMAL(4,2)     NOT NULL COMMENT 'interval каскада, секунды',
   brightness      TINYINT UNSIGNED NOT NULL COMMENT 'глобальная яркость, %',
@@ -68,7 +67,6 @@ SELECT
   rssi,
   sunrise_mode,
   sunset_mode,
-  nightlight_mode,
   active_effect,
   fade_s,
   int_s,

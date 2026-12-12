@@ -70,14 +70,21 @@ void LedPanel::setBrightnessPercent(float percent, float durationSec) {
          effectiveSec <= kSmoothstepMaxSec);
 }
 
-bool LedPanel::startBreathing(float durationSec) {
+bool LedPanel::startBreathing(float durationSec, float minPercent) {
   if (!_initialized || !_isOn || _breathing) return false;
+
+  float floorPercent = cie1931::clampPercent(minPercent);
+  // If this shelf is already dimmer than the requested floor, dip to half of
+  // its setpoint so the wave remains visible without brightening up.
+  if (floorPercent >= _panelBrightnessPercent) {
+    floorPercent = _panelBrightnessPercent * 0.5f;
+  }
 
   _breathing = true;
   _breathPhaseDown = true;
   _breathDurationSec = (durationSec < kMinBreathSec) ? kMinBreathSec : durationSec;
 
-  fadeTo(0.0f, _breathDurationSec, true);
+  fadeTo(floorPercent, _breathDurationSec, true);
   return true;
 }
 
@@ -104,17 +111,6 @@ void LedPanel::setEffectPercent(float percent, bool markOn) {
     _isOn = true;
   }
   applyPercent(percent);
-}
-
-void LedPanel::fadeEffectTo(float targetPercent, float durationSec, bool markOn) {
-  if (!_initialized) return;
-
-  _breathing = false;
-  if (markOn) {
-    _isOn = true;
-  }
-  const float effectiveSec = (durationSec < 0.0f) ? config.fadeTimeSec() : durationSec;
-  fadeTo(targetPercent, effectiveSec, effectiveSec <= kSmoothstepMaxSec);
 }
 
 void LedPanel::finishEffectOff() {

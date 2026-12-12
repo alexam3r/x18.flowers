@@ -24,7 +24,6 @@ struct MockObserver : public IEffectsObserver {
   int sunsetCount = 0;
   int startWaveCount = 0;
   int effectCount = 0;
-  int nightlightCount = 0;
   int statusCount = 0;
 
   void reset() { *this = MockObserver{}; }
@@ -35,7 +34,6 @@ struct MockObserver : public IEffectsObserver {
   void onSunsetStateChanged() override { ++sunsetCount; }
   void onStartWaveStateChanged() override { ++startWaveCount; }
   void onEffectStateChanged() override { ++effectCount; }
-  void onNightlightStateChanged() override { ++nightlightCount; }
   void onStatusChanged() override { ++statusCount; }
 };
 
@@ -46,7 +44,8 @@ MockObserver observer;
 void tickAll(uint32_t stepMs, uint32_t totalMs) {
   uint32_t elapsed = 0;
   while (elapsed < totalMs) {
-    const uint32_t dt = (totalMs - elapsed < stepMs) ? (totalMs - elapsed) : stepMs;
+    const uint32_t dt =
+        (totalMs - elapsed < stepMs) ? (totalMs - elapsed) : stepMs;
     hal::advanceMillis(dt);
     elapsed += dt;
     for (LedPanel& p : panels) p.update();
@@ -78,18 +77,33 @@ void setUp() {
 
 void tearDown() {}
 
+void test_config_ranges_match_contract() {
+  TEST_ASSERT_TRUE(config.setFadeTimeSec(0.1f));
+  TEST_ASSERT_TRUE(config.setFadeTimeSec(2.5f));
+  TEST_ASSERT_FALSE(config.setFadeTimeSec(2.6f));
+  TEST_ASSERT_FALSE(config.setFadeTimeSec(0.05f));
+
+  TEST_ASSERT_TRUE(config.setWaveIntervalSec(0.1f));
+  TEST_ASSERT_TRUE(config.setWaveIntervalSec(2.0f));
+  TEST_ASSERT_FALSE(config.setWaveIntervalSec(0.0f));
+  TEST_ASSERT_FALSE(config.setWaveIntervalSec(2.1f));
+
+  TEST_ASSERT_TRUE(config.setWaveMinPercent(5));
+  TEST_ASSERT_TRUE(config.setWaveMinPercent(45));
+  TEST_ASSERT_FALSE(config.setWaveMinPercent(4));
+  TEST_ASSERT_FALSE(config.setWaveMinPercent(46));
+}
+
 void test_continuous_fade_exact_durations() {
-  // 0.1 s quick fade finishes at exactly 100 ms (previously took 200 ms).
   panels[0].setOn(true, 0.1f);
   TEST_ASSERT_TRUE(panels[0].isFading());
-  tickAll(5, 60);  // 60 ms is a multiple of 15 ms -> smoothstep(0.6) = 64.8%
+  tickAll(5, 60);  // 60 ms -> smoothstep(0.6) = 64.8%
   TEST_ASSERT_TRUE(panels[0].isFading());
   TEST_ASSERT_FLOAT_WITHIN(1.0f, 64.8f, panels[0].currentPercent());
   tickAll(5, 40);
   TEST_ASSERT_FALSE(panels[0].isFading());
   TEST_ASSERT_EQUAL_UINT16(4095, panels[0].currentDuty());
 
-  // 0.5 s fade off finishes at 500 ms (previously 400 ms).
   panels[0].setOn(false, 0.5f);
   tickAll(20, 420);
   TEST_ASSERT_TRUE(panels[0].isFading());
@@ -108,7 +122,6 @@ void test_sunrise_ramps_to_nvs_setpoints_without_overwriting() {
   observer.reset();
   TEST_ASSERT_TRUE(effects.startSunrise());
   TEST_ASSERT_TRUE(effects.sunriseActive());
-  // Exactly one status publish on start, and all panels already ON.
   TEST_ASSERT_EQUAL_INT(1, observer.statusCount);
   for (uint8_t i = 0; i < cfg::kPanelCount; ++i) {
     TEST_ASSERT_TRUE(panels[i].isOn());
@@ -117,13 +130,11 @@ void test_sunrise_ramps_to_nvs_setpoints_without_overwriting() {
     TEST_ASSERT_TRUE(effects.isPanelUnderOverrideableMode(i));
   }
 
-  // Halfway through 10 minutes (5 min = 300 000 ms).
   tickAll(1000, 300000);
   TEST_ASSERT_TRUE(effects.sunriseActive());
   TEST_ASSERT_FLOAT_WITHIN(0.5f, 50.0f, panels[0].currentPercent());
   TEST_ASSERT_FLOAT_WITHIN(0.5f, 20.0f, panels[4].currentPercent());
 
-  // Complete at 10 minutes.
   tickAll(1000, 300000);
   TEST_ASSERT_FALSE(effects.sunriseActive());
   for (uint8_t i = 0; i < cfg::kPanelCount; ++i) {
@@ -142,10 +153,8 @@ void test_sunrise_partial_group_and_manual_brightness_override() {
     panels[i].setBrightnessPercent(static_cast<float>(saved[i]));
   }
   TEST_ASSERT_TRUE(effects.startSunrise());
-  tickAll(1000, 60000);  // 10% into sunrise
+  tickAll(1000, 60000);
 
-  // Manual brightness override on panel 1 removes ONLY panel 1 from sunrise,
-  // does NOT turn off the shelf!
   effects.onManualOverrideForPanel(0);
   panels[0].setBrightnessPercent(70.0f, 0.2f);
   tickAll(20, 220);
@@ -155,7 +164,6 @@ void test_sunrise_partial_group_and_manual_brightness_override() {
   TEST_ASSERT_TRUE(panels[0].isOn());
   TEST_ASSERT_FLOAT_WITHIN(0.2f, 70.0f, panels[0].currentPercent());
 
-  // topLight OFF turns off shelves 3..5 immediately while shelf 2 continues.
   observer.reset();
   effects.setTopLight(false);
   tickAll(20, 120);
@@ -173,21 +181,17 @@ void test_sunset_no_flash_override_flag_and_off_behaviour() {
   const uint8_t levels[cfg::kPanelCount] = {100, 80, 60, 40, 20};
   turnAllPanelsOnSteady(levels);
 
-  // Put shelf 0 mid-fade at ~30% before starting sunset.
   panels[0].setEffectPercent(30.0f, true);
 
   TEST_ASSERT_TRUE(effects.startSunset());
   TEST_ASSERT_TRUE(effects.sunsetActive());
   TEST_ASSERT_TRUE(effects.isPanelUnderOverrideableMode(0));
-  // No flash up to 100%: starts from current 30%.
   TEST_ASSERT_FLOAT_WITHIN(0.2f, 30.0f, panels[0].currentPercent());
 
-  // Halfway through 10 min sunset.
   tickAll(1000, 300000);
   TEST_ASSERT_FLOAT_WITHIN(0.5f, 15.0f, panels[0].currentPercent());
   TEST_ASSERT_FLOAT_WITHIN(0.5f, 40.0f, panels[1].currentPercent());
 
-  // stopSunset() during active sunset publishes status once and turns all off.
   observer.reset();
   effects.stopSunset();
   TEST_ASSERT_FALSE(effects.sunsetActive());
@@ -195,12 +199,11 @@ void test_sunset_no_flash_override_flag_and_off_behaviour() {
   tickAll(20, 150);
   for (uint8_t i = 0; i < cfg::kPanelCount; ++i) {
     TEST_ASSERT_FALSE(panels[i].isOn());
-    // Saved brightness setpoints remain untouched.
     TEST_ASSERT_EQUAL_FLOAT(static_cast<float>(levels[i]),
                             panels[i].brightnessPercent());
   }
 
-  // Per user request 1.3: stopSunset() when inactive still turns shelf off.
+  // stopSunset() when inactive still turns shelf off (per user requirement).
   turnAllPanelsOnSteady(levels);
   effects.stopSunset();
   tickAll(50, 4000);
@@ -213,12 +216,10 @@ void test_parallel_cascades_do_not_overwrite_each_other() {
   TEST_ASSERT_TRUE(config.setWaveIntervalSec(1.0f));
   TEST_ASSERT_TRUE(config.setFadeTimeSec(0.1f));
 
-  // Trigger bottomLight ON and immediately topLight ON (within < interval).
   effects.setBottomLight(true);
   hal::advanceMillis(100);
   effects.setTopLight(true);
 
-  // Advance past all scheduled steps (0, 1s, 2s) + fade.
   tickAll(50, 2600);
   for (uint8_t i = 0; i < cfg::kPanelCount; ++i) {
     TEST_ASSERT_TRUE(panels[i].isOn());
@@ -229,15 +230,71 @@ void test_group_anti_echo_preserves_active_effect() {
   const uint8_t levels[cfg::kPanelCount] = {80, 80, 80, 80, 80};
   turnAllPanelsOnSteady(levels);
 
-  TEST_ASSERT_TRUE(effects.startEffect(EffectKind::Clouds));
-  TEST_ASSERT_EQUAL_STRING("clouds", effects.activeEffectName());
+  TEST_ASSERT_TRUE(effects.startEffect(EffectKind::Candle));
+  TEST_ASSERT_EQUAL_STRING("candle", effects.activeEffectName());
 
-  // Duplicate fullLight ON when all 5 panels are already ON is ignored.
   effects.setFullLight(true);
-  TEST_ASSERT_EQUAL_STRING("clouds", effects.activeEffectName());
+  TEST_ASSERT_EQUAL_STRING("candle", effects.activeEffectName());
 }
 
-void test_new_effects_and_exact_pwm_restore() {
+void test_breathing_wave_depth_jitter_and_floor_clamp() {
+  const uint8_t levels[cfg::kPanelCount] = {100, 80, 60, 40, 12};
+  turnAllPanelsOnSteady(levels);
+
+  // Set waveMin = 15% -> actual floor must be in [10, 20]%.
+  TEST_ASSERT_TRUE(config.setWaveMinPercent(15));
+  TEST_ASSERT_TRUE(config.setWaveIntervalSec(0.5f));
+
+  // forcedRandom=0 -> up=false (starts from shelf 4), floor = 10 + 0 = 10%.
+  hal::setForcedRandom(0);
+  TEST_ASSERT_TRUE(effects.startBreathingWave());
+  TEST_ASSERT_FLOAT_WITHIN(0.01f, 10.0f, effects.lastBreathingFloorPercent());
+  effects.stopBreathingWave();
+  tickAll(50, 2500);
+
+  // forcedRandom=10 -> up=false, floor = 10 + (10 % 11) = 20%.
+  // Wait for shelf 4 (setpoint 12% < 20% floor) to hit bottom at 2000 ms:
+  // it must dip to half its setpoint (6%), NOT brighten up to 20%!
+  // Shelf 0 (setpoint 100%) starts at t=2000ms and hits bottom at t=4000ms at 20%.
+  hal::setForcedRandom(10);
+  TEST_ASSERT_TRUE(effects.startBreathingWave());
+  TEST_ASSERT_FLOAT_WITHIN(0.01f, 20.0f, effects.lastBreathingFloorPercent());
+
+  // Right before shelf 4 finishes phase down (1990 ms): near 6%, never > 12%.
+  tickAll(15, 1980);
+  TEST_ASSERT_TRUE(panels[4].currentPercent() < 8.0f);
+  TEST_ASSERT_TRUE(panels[4].currentPercent() > 4.0f);
+
+  // At t=3980ms, shelf 0 (started at 2000ms) is right near its 20% floor (NOT 0%!).
+  tickAll(15, 2000);
+  TEST_ASSERT_FLOAT_WITHIN(2.0f, 20.0f, panels[0].currentPercent());
+
+  // Finish wave and verify all shelves return to exact setpoints.
+  tickAll(50, 3000);
+  TEST_ASSERT_FALSE(effects.breathingActive());
+  for (uint8_t i = 0; i < cfg::kPanelCount; ++i) {
+    TEST_ASSERT_EQUAL_UINT16(
+        cie1931::percentToDuty(static_cast<float>(levels[i])),
+        panels[i].currentDuty());
+  }
+
+  // Check boundary values: 5% -> [0, 10]%, 45% -> [40, 50]%.
+  TEST_ASSERT_TRUE(config.setWaveMinPercent(5));
+  hal::setForcedRandom(0);
+  TEST_ASSERT_TRUE(effects.startBreathingWave());
+  TEST_ASSERT_FLOAT_WITHIN(0.01f, 0.0f, effects.lastBreathingFloorPercent());
+  effects.stopBreathingWave();
+  tickAll(50, 2500);
+
+  TEST_ASSERT_TRUE(config.setWaveMinPercent(45));
+  hal::setForcedRandom(10);
+  TEST_ASSERT_TRUE(effects.startBreathingWave());
+  TEST_ASSERT_FLOAT_WITHIN(0.01f, 50.0f, effects.lastBreathingFloorPercent());
+  effects.stopBreathingWave();
+  tickAll(50, 2500);
+}
+
+void test_candle_and_glitch_exact_pwm_restore() {
   const uint8_t levels[cfg::kPanelCount] = {100, 80, 60, 50, 40};
   turnAllPanelsOnSteady(levels);
 
@@ -246,58 +303,17 @@ void test_new_effects_and_exact_pwm_restore() {
     expectedDuty[i] = cie1931::percentToDuty(static_cast<float>(levels[i]));
   }
 
-  // Test Clouds, Shimmer, Candle, Storm to natural completion.
-  const EffectKind kinds[] = {EffectKind::Clouds, EffectKind::Shimmer,
-                              EffectKind::Candle, EffectKind::Storm};
-  for (EffectKind kind : kinds) {
-    TEST_ASSERT_TRUE(effects.startEffect(kind));
-    TEST_ASSERT_EQUAL_INT(static_cast<int>(kind),
-                          static_cast<int>(effects.activeEffect()));
-    tickAll(50, 21000);
-    TEST_ASSERT_EQUAL_INT(static_cast<int>(EffectKind::None),
-                          static_cast<int>(effects.activeEffect()));
-    for (uint8_t i = 0; i < cfg::kPanelCount; ++i) {
-      TEST_ASSERT_EQUAL_UINT16(expectedDuty[i], panels[i].currentDuty());
-      TEST_ASSERT_EQUAL_UINT16(expectedDuty[i], hal::hostPinDuty(panels[i].pin()));
-    }
-  }
-
-  // Test Breathing start and manual stop (startWave OFF).
-  TEST_ASSERT_TRUE(effects.startBreathingWave());
-  TEST_ASSERT_TRUE(effects.breathingActive());
-  tickAll(50, 600);
-  effects.stopBreathingWave();
-  TEST_ASSERT_FALSE(effects.breathingActive());
-  tickAll(50, 2500);
+  // Candle runs 20 s and restores exact PWM on completion.
+  TEST_ASSERT_TRUE(effects.startEffect(EffectKind::Candle));
+  TEST_ASSERT_EQUAL_STRING("candle", effects.activeEffectName());
+  tickAll(50, 21000);
+  TEST_ASSERT_EQUAL_STRING("none", effects.activeEffectName());
   for (uint8_t i = 0; i < cfg::kPanelCount; ++i) {
     TEST_ASSERT_EQUAL_UINT16(expectedDuty[i], panels[i].currentDuty());
+    TEST_ASSERT_EQUAL_UINT16(expectedDuty[i], hal::hostPinDuty(panels[i].pin()));
   }
 
-  // Test Nightlight preserves setpoints and restores cleanly.
-  TEST_ASSERT_TRUE(effects.startNightlight());
-  TEST_ASSERT_TRUE(effects.nightlightActive());
-  TEST_ASSERT_TRUE(effects.isPanelUnderOverrideableMode(2));
-  tickAll(50, 2200);
-  TEST_ASSERT_FLOAT_WITHIN(0.2f, cfg::kNightlightPercent,
-                           panels[0].currentPercent());
-  TEST_ASSERT_EQUAL_FLOAT(100.0f, panels[0].brightnessPercent());
-  effects.stopNightlight();
-  TEST_ASSERT_FALSE(effects.nightlightActive());
-  tickAll(50, 2200);
-  TEST_ASSERT_FALSE(panels[0].isOn());
-
-  // Test Notify on OFF shelf pulses hardware PWM without changing isOn().
-  TEST_ASSERT_TRUE(effects.triggerNotify(2));
-  TEST_ASSERT_TRUE(effects.notifyActive());
-  TEST_ASSERT_TRUE(hal::hostPinDuty(panels[2].pin()) > 0);
-  TEST_ASSERT_FALSE(panels[2].isOn());
-  tickAll(50, 1200);
-  TEST_ASSERT_FALSE(effects.notifyActive());
-  TEST_ASSERT_EQUAL_UINT16(0, hal::hostPinDuty(panels[2].pin()));
-  TEST_ASSERT_FALSE(panels[2].isOn());
-
-  // Test Glitch manual trigger & auto toggle.
-  turnAllPanelsOnSteady(levels);
+  // Glitch manual trigger works even when auto-glitch is OFF and restores PWM.
   TEST_ASSERT_TRUE(config.setGlitchEnabled(false));
   TEST_ASSERT_TRUE(effects.startEffect(EffectKind::Glitch));
   TEST_ASSERT_TRUE(effects.glitchActive());
@@ -310,12 +326,14 @@ void test_new_effects_and_exact_pwm_restore() {
 
 int main(int, char**) {
   UNITY_BEGIN();
+  RUN_TEST(test_config_ranges_match_contract);
   RUN_TEST(test_continuous_fade_exact_durations);
   RUN_TEST(test_sunrise_ramps_to_nvs_setpoints_without_overwriting);
   RUN_TEST(test_sunrise_partial_group_and_manual_brightness_override);
   RUN_TEST(test_sunset_no_flash_override_flag_and_off_behaviour);
   RUN_TEST(test_parallel_cascades_do_not_overwrite_each_other);
   RUN_TEST(test_group_anti_echo_preserves_active_effect);
-  RUN_TEST(test_new_effects_and_exact_pwm_restore);
+  RUN_TEST(test_breathing_wave_depth_jitter_and_floor_clamp);
+  RUN_TEST(test_candle_and_glitch_exact_pwm_restore);
   return UNITY_END();
 }

@@ -28,9 +28,10 @@ class LedPanel {
   // fades to the new value; when off it only remembers it.
   void setBrightnessPercent(float percent, float durationSec = -1.0f);
 
-  // Fades to 0 % and immediately back to the panel's own brightness setpoint.
-  // Returns false if the panel is off or already breathing.
-  bool startBreathing(float durationSec = cfg::kBreathHalfDurationSec);
+  // Fades down to minPercent (clamped below setpoint) and immediately back up
+  // to the panel's own brightness setpoint. Returns false if off or breathing.
+  bool startBreathing(float durationSec = cfg::kBreathHalfDurationSec,
+                      float minPercent = 0.0f);
 
   // Cancels an active breathing animation and smoothly returns to setpoint.
   void cancelBreathing();
@@ -39,17 +40,13 @@ class LedPanel {
   // changing _currentPercent / _currentDuty. Used by Glitch and its restore.
   void setRawPwm(uint16_t duty);
 
-  // Drives visible perceived brightness L* directly (Sunrise, Sunset,
-  // Nightlight, Clouds, Shimmer, Candle, Storm) while leaving the user's
-  // brightness setpoint (_panelBrightnessPercent) untouched.
+  // Drives visible perceived brightness L* directly (Sunrise, Sunset, Candle)
+  // while leaving the user's brightness setpoint (_panelBrightnessPercent)
+  // untouched.
   void setEffectPercent(float percent, bool markOn = true);
 
-  // Smoothly fades visible light to targetPercent without changing
-  // _panelBrightnessPercent or logical ON state (used by Nightlight entry).
-  void fadeEffectTo(float targetPercent, float durationSec, bool markOn = true);
-
-  // Ends Sunrise/Sunset/Nightlight with the panel logically OFF while keeping
-  // the user's brightness setpoint intact.
+  // Ends Sunset with the panel logically OFF while keeping the user's
+  // brightness setpoint intact.
   void finishEffectOff();
 
   bool isOn() const { return _isOn; }

@@ -38,6 +38,8 @@ bool Config::begin() {
       _prefs.getFloat(cfg::kNvsKeyFadeTime, cfg::kDefaultFadeTimeSec);
   const float storedInterval =
       _prefs.getFloat(cfg::kNvsKeyWaveInterval, cfg::kDefaultWaveIntervalSec);
+  const uint8_t storedWaveMin =
+      _prefs.getUChar(cfg::kNvsKeyWaveMin, cfg::kDefaultWaveMinPercent);
   const uint16_t storedSunriseMin = _prefs.getUShort(
       cfg::kNvsKeySunriseMinutes, cfg::kDefaultSunDurationMin);
   const uint16_t storedSunsetMin =
@@ -51,6 +53,9 @@ bool Config::begin() {
   _settings.waveIntervalSec = isValidWaveInterval(storedInterval)
                                   ? storedInterval
                                   : cfg::kDefaultWaveIntervalSec;
+  _settings.waveMinPercent = isValidWaveMin(storedWaveMin)
+                                 ? storedWaveMin
+                                 : cfg::kDefaultWaveMinPercent;
   _settings.sunriseMinutes = isValidSunDuration(storedSunriseMin)
                                  ? storedSunriseMin
                                  : cfg::kDefaultSunDurationMin;
@@ -61,9 +66,10 @@ bool Config::begin() {
   _settings.glitchEnabled = storedGlitch;
 
   Serial.printf(
-      "CONFIG: loaded fade=%.2f s, interval=%.2f s, sunrise=%u min, "
-      "sunset=%u min, autoEffects=%s, glitch=%s\n",
+      "CONFIG: loaded fade=%.2f s, interval=%.2f s, waveMin=%u%%, "
+      "sun=%u/%u min, autoEffects=%s, glitch=%s\n",
       _settings.fadeTimeSec, _settings.waveIntervalSec,
+      static_cast<unsigned>(_settings.waveMinPercent),
       static_cast<unsigned>(_settings.sunriseMinutes),
       static_cast<unsigned>(_settings.sunsetMinutes),
       _settings.breathingEnabled ? "ON" : "OFF",
@@ -152,6 +158,17 @@ bool Config::setWaveIntervalSec(float seconds) {
   if (!isValidWaveInterval(seconds)) return false;
   if (!persistFloat(cfg::kNvsKeyWaveInterval, seconds)) return false;
   _settings.waveIntervalSec = seconds;
+  return true;
+}
+
+bool Config::setWaveMinPercent(uint8_t percent) {
+  if (!isValidWaveMin(percent) || !_ready) return false;
+#if defined(ARDUINO)
+  if (_prefs.putUChar(cfg::kNvsKeyWaveMin, percent) != sizeof(uint8_t)) {
+    return false;
+  }
+#endif
+  _settings.waveMinPercent = percent;
   return true;
 }
 

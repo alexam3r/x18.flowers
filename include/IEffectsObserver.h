@@ -14,6 +14,5 @@ class IEffectsObserver {
   virtual void onSunsetStateChanged() = 0;
   virtual void onStartWaveStateChanged() = 0;
   virtual void onEffectStateChanged() = 0;
-  virtual void onNightlightStateChanged() = 0;
   virtual void onStatusChanged() = 0;
 };

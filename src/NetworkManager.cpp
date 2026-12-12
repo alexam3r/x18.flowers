@@ -352,10 +352,9 @@ const char* const kSimpleCommandTopics[] = {
     cfg::kTopicSunset,
     cfg::kTopicStartWave,
     cfg::kTopicEffect,
-    cfg::kTopicNightlight,
-    cfg::kTopicNotify,
     cfg::kTopicConfigFadeTime,
     cfg::kTopicConfigInterval,
+    cfg::kTopicConfigWaveMin,
     cfg::kTopicConfigSunriseMinutes,
     cfg::kTopicConfigSunsetMinutes,
     cfg::kTopicConfigBreathing,
@@ -556,7 +555,6 @@ void FlowersNetworkManager::publishStatus() {
 
   const bool sunrise = (_effects != nullptr) && _effects->sunriseActive();
   const bool sunset = (_effects != nullptr) && _effects->sunsetActive();
-  const bool nightlight = (_effects != nullptr) && _effects->nightlightActive();
   const char* effectName =
       (_effects != nullptr) ? _effects->activeEffectName() : "none";
 
@@ -570,12 +568,12 @@ void FlowersNetworkManager::publishStatus() {
   system["rssi"] = WiFi.RSSI();
   system["sunrise_mode"] = sunrise ? "ACTIVE" : "OFF";
   system["sunset_mode"] = sunset ? "ACTIVE" : "OFF";
-  system["nightlight_mode"] = nightlight ? "ACTIVE" : "OFF";
   system["effect"] = effectName;
 
   JsonObject configBlock = doc["config"].to<JsonObject>();
   configBlock["fade_s"] = config.fadeTimeSec();
   configBlock["int_s"] = config.waveIntervalSec();
+  configBlock["wave_min"] = config.waveMinPercent();
   configBlock["sunrise_min"] = config.sunriseMinutes();
   configBlock["sunset_min"] = config.sunsetMinutes();
   configBlock["auto_effects"] = config.breathingEnabled() ? "ON" : "OFF";
@@ -616,7 +614,6 @@ void FlowersNetworkManager::publishAllStates() {
   publishSunsetState();
   publishStartWaveState();
   publishEffectState();
-  publishNightlightState();
   publishConfigSwitches();
   publishGroupStates(true);
   publishStatus();
@@ -678,12 +675,6 @@ void FlowersNetworkManager::publishEffectState() {
   _mqtt.publish(cfg::kTopicEffectState, name, true);
 }
 
-void FlowersNetworkManager::publishNightlightState() {
-  if (!_mqtt.connected()) return;
-  const bool active = (_effects != nullptr) && _effects->nightlightActive();
-  _mqtt.publish(cfg::kTopicNightlightState, active ? "ON" : "OFF", true);
-}
-
 void FlowersNetworkManager::publishConfigSwitches() {
   if (!_mqtt.connected()) return;
   _mqtt.publish(cfg::kTopicConfigBreathingState,
@@ -733,6 +724,8 @@ void FlowersNetworkManager::handleMessage(char* topic, uint8_t* payload,
     handleFadeTime(message);
   } else if (std::strcmp(suffix, "config/interval") == 0) {
     handleInterval(message);
+  } else if (std::strcmp(suffix, "config/waveMin") == 0) {
+    handleWaveMin(message);
   } else if (std::strcmp(suffix, "config/sunriseMinutes") == 0) {
     handleSunriseMinutes(message);
   } else if (std::strcmp(suffix, "config/sunsetMinutes") == 0) {
@@ -787,20 +780,6 @@ void FlowersNetworkManager::handleMessage(char* topic, uint8_t* payload,
     } else {
       _effects->stopSunset();
     }
-  } else if (std::strcmp(suffix, "nightlight") == 0) {
-    if (_effects == nullptr) return;
-    bool on = false;
-    if (!parseOnOff(message, on)) {
-      Serial.printf("MQTT: invalid nightlight payload '%s'\n", message);
-      return;
-    }
-    if (on) {
-      if (!_effects->startNightlight()) {
-        Serial.println("EFFECTS: nightlight not started");
-      }
-    } else {
-      _effects->stopNightlight();
-    }
   } else if (std::strcmp(suffix, "startWave") == 0) {
     if (_effects == nullptr) return;
     // Empty retained cleanup payload must not trigger the effect.
@@ -824,18 +803,6 @@ void FlowersNetworkManager::handleMessage(char* topic, uint8_t* payload,
     if (!_effects->startEffect(kind)) {
       Serial.printf("EFFECTS: effect '%s' not started\n", message);
       publishEffectState();
-    }
-  } else if (std::strcmp(suffix, "notify") == 0) {
-    if (_effects == nullptr || message[0] == '\0') return;
-    if (std::strcmp(message, "all") == 0 || std::strcmp(message, "ALL") == 0) {
-      _effects->triggerNotify(-1);
-    } else {
-      long idx = 0;
-      if (parseLong(message, idx) && idx >= 1 && idx <= _panelCount) {
-        _effects->triggerNotify(static_cast<int8_t>(idx - 1));
-      } else {
-        Serial.printf("MQTT: invalid notify payload '%s'\n", message);
-      }
     }
   }
 }
@@ -963,6 +930,24 @@ void FlowersNetworkManager::handleInterval(const char* message) {
   }
 
   Serial.printf("CONFIG: interval=%.2f s\n", value);
+  publishStatus();
+}
+
+void FlowersNetworkManager::handleWaveMin(const char* message) {
+  long value = 0;
+  if (!parseLong(message, value) || value < cfg::kMinWaveMinPercent ||
+      value > cfg::kMaxWaveMinPercent) {
+    Serial.printf("MQTT: invalid waveMin '%s'\n", message);
+    return;
+  }
+  const uint8_t percent = static_cast<uint8_t>(value);
+  if (percent == config.waveMinPercent()) return;
+  if (!config.setWaveMinPercent(percent)) {
+    Serial.println("CONFIG: failed to save waveMin");
+    return;
+  }
+
+  Serial.printf("CONFIG: waveMin=%u%%\n", static_cast<unsigned>(percent));
   publishStatus();
 }
 

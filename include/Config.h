@@ -46,10 +46,9 @@ constexpr char kTopicSunrise[] = "home/flat7/flowers/sunrise";
 constexpr char kTopicSunset[] = "home/flat7/flowers/sunset";
 constexpr char kTopicStartWave[] = "home/flat7/flowers/startWave";
 constexpr char kTopicEffect[] = "home/flat7/flowers/effect";
-constexpr char kTopicNightlight[] = "home/flat7/flowers/nightlight";
-constexpr char kTopicNotify[] = "home/flat7/flowers/notify";
 constexpr char kTopicConfigFadeTime[] = "home/flat7/flowers/config/fadeTime";
 constexpr char kTopicConfigInterval[] = "home/flat7/flowers/config/interval";
+constexpr char kTopicConfigWaveMin[] = "home/flat7/flowers/config/waveMin";
 constexpr char kTopicConfigSunriseMinutes[] =
     "home/flat7/flowers/config/sunriseMinutes";
 constexpr char kTopicConfigSunsetMinutes[] =
@@ -69,7 +68,6 @@ constexpr char kTopicSunriseState[] = "home/flat7/flowers/sunrise_state";
 constexpr char kTopicSunsetState[] = "home/flat7/flowers/sunset_state";
 constexpr char kTopicStartWaveState[] = "home/flat7/flowers/startWave_state";
 constexpr char kTopicEffectState[] = "home/flat7/flowers/effect_state";
-constexpr char kTopicNightlightState[] = "home/flat7/flowers/nightlight_state";
 constexpr char kTopicBrightnessState[] = "home/flat7/flowers/brightness_state";
 constexpr char kTopicConfigBreathingState[] =
     "home/flat7/flowers/config/breathing_state";
@@ -99,11 +97,8 @@ constexpr uint8_t kWifiConnectRetries = 20;
 constexpr uint32_t kSunStepMs = 500;
 constexpr float kSunsetQuickOffSec = 0.1f;
 
-// Breathing half-cycle duration (down to 0%, then back up to panel setpoint).
+// Breathing half-cycle duration (down to wave floor, then back to setpoint).
 constexpr float kBreathHalfDurationSec = 2.0f;
-
-// Gentle bedroom nightlight output (perceived L*, ~14/4095 PWM duty).
-constexpr float kNightlightPercent = 3.0f;
 
 // Automatic ambient effect rotation window (8..10 minutes).
 constexpr int kBreathingMinSec = 480;
@@ -119,6 +114,7 @@ constexpr uint32_t kGlitchMaxDurationMs = 500;
 constexpr char kNvsNamespace[] = "flowers";
 constexpr char kNvsKeyFadeTime[] = "fadeTime";
 constexpr char kNvsKeyWaveInterval[] = "interval";
+constexpr char kNvsKeyWaveMin[] = "waveMin";
 constexpr char kNvsKeySunriseMinutes[] = "sunriseMin";
 constexpr char kNvsKeySunsetMinutes[] = "sunsetMin";
 constexpr char kNvsKeyBreathingEnabled[] = "breathEn";
@@ -128,11 +124,19 @@ constexpr char kNvsKeyPanelBrightness[] = "panelBrightness";
 
 constexpr float kDefaultFadeTimeSec = 2.0f;
 constexpr float kMinFadeTimeSec = 0.1f;
-constexpr float kMaxFadeTimeSec = 10.0f;
+constexpr float kMaxFadeTimeSec = 2.5f;
 
 constexpr float kDefaultWaveIntervalSec = 0.5f;
-constexpr float kMinWaveIntervalSec = 0.0f;
-constexpr float kMaxWaveIntervalSec = 5.0f;
+constexpr float kMinWaveIntervalSec = 0.1f;
+constexpr float kMaxWaveIntervalSec = 2.0f;
+
+// Wave dip floor setpoint (5..45 %). Each wave rolls setpoint +/- 5 % (0..50 %).
+constexpr uint8_t kDefaultWaveMinPercent = 15;
+constexpr uint8_t kMinWaveMinPercent = 5;
+constexpr uint8_t kMaxWaveMinPercent = 45;
+constexpr uint8_t kWaveMinJitterPercent = 5;
+constexpr uint8_t kWaveMinActualFloor = 0;
+constexpr uint8_t kWaveMinActualCeil = 50;
 
 constexpr uint16_t kDefaultSunDurationMin = 120;
 constexpr uint16_t kMinSunDurationMin = 10;
@@ -148,6 +152,7 @@ constexpr int kMaxBrightnessPercent = 100;
 struct DeviceSettings {
   float fadeTimeSec = cfg::kDefaultFadeTimeSec;
   float waveIntervalSec = cfg::kDefaultWaveIntervalSec;
+  uint8_t waveMinPercent = cfg::kDefaultWaveMinPercent;
   uint16_t sunriseMinutes = cfg::kDefaultSunDurationMin;
   uint16_t sunsetMinutes = cfg::kDefaultSunDurationMin;
   bool breathingEnabled = true;
@@ -179,6 +184,7 @@ class Config {
   const DeviceSettings& settings() const { return _settings; }
   float fadeTimeSec() const { return _settings.fadeTimeSec; }
   float waveIntervalSec() const { return _settings.waveIntervalSec; }
+  uint8_t waveMinPercent() const { return _settings.waveMinPercent; }
   uint16_t sunriseMinutes() const { return _settings.sunriseMinutes; }
   uint16_t sunsetMinutes() const { return _settings.sunsetMinutes; }
   uint32_t sunriseDurationMs() const {
@@ -198,6 +204,7 @@ class Config {
 
   bool setFadeTimeSec(float seconds);
   bool setWaveIntervalSec(float seconds);
+  bool setWaveMinPercent(uint8_t percent);
   bool setSunriseMinutes(uint16_t minutes);
   bool setSunsetMinutes(uint16_t minutes);
   bool setBreathingEnabled(bool enabled);
@@ -210,6 +217,10 @@ class Config {
   static bool isValidWaveInterval(float seconds) {
     return std::isfinite(seconds) && seconds >= cfg::kMinWaveIntervalSec &&
            seconds <= cfg::kMaxWaveIntervalSec;
+  }
+  static bool isValidWaveMin(uint8_t percent) {
+    return percent >= cfg::kMinWaveMinPercent &&
+           percent <= cfg::kMaxWaveMinPercent;
   }
   static bool isValidSunDuration(uint16_t minutes) {
     return minutes >= cfg::kMinSunDurationMin &&

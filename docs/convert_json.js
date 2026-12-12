@@ -4,7 +4,7 @@
  * Вход:  msg.payload — JSON-строка или уже разобранный объект телеметрии
  *        home/flat7/flowers/status.
  * Выход: msg.topic   — INSERT-запрос;
- *        msg.payload — массив из 22 параметров для MySQL-node
+ *        msg.payload — массив из 21 параметра для MySQL-node
  *                      (node-red-node-mysql: query = msg.topic,
  *                       params = msg.payload).
  *
@@ -101,11 +101,11 @@ const panelParams = [1, 2, 3, 4, 5].flatMap((index) => {
 const insertQuery = `
     INSERT INTO flowers_status
         (created_at, free_ram, uptime_s, reset_reason, rssi,
-         sunrise_mode, sunset_mode, nightlight_mode, active_effect,
+         sunrise_mode, sunset_mode, active_effect,
          fade_s, int_s, brightness,
          p1_on, p1_brightness, p2_on, p2_brightness,
          p3_on, p3_brightness, p4_on, p4_brightness, p5_on, p5_brightness)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 `;
 
 msg.topic = insertQuery;
@@ -117,7 +117,6 @@ msg.payload = [
     toInt(system.rssi, 0, -150, 20),
     toMode(system.sunrise_mode, 'OFF'),
     toMode(system.sunset_mode, 'OFF'),
-    toMode(system.nightlight_mode, 'OFF'),
     toEffect(system.effect),
     toFloat(config.fade_s, 0, 0, 99.99),
     toFloat(config.int_s, 0, 0, 99.99),

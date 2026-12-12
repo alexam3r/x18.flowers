@@ -1,7 +1,7 @@
 // Entry point. The firmware is fully modular: configuration, five LED panels,
 // the Wi-Fi/MQTT/OTA layer and the effects engine (cascades, sunrise, sunset,
-// nightlight, randomized short effects, glitch and notify). setup() initialises
-// peripherals and hardware TWDT; loop() only dispatches updates.
+// breathing wave, candle flicker and glitch). setup() initialises peripherals
+// and hardware TWDT; loop() only dispatches updates.
 
 #include <Arduino.h>
 #include <esp_task_wdt.h>
@@ -37,11 +37,14 @@ void initTaskWatchdog() {
 void printBootInfo() {
   Serial.println();
   Serial.println(F("=== flowers-esp32 (ESP32-C3 SuperMini) ==="));
-  Serial.printf("CONFIG: fade=%.2f s, interval=%.2f s, sun=%u/%u min, NVS=%s\n",
-                config.fadeTimeSec(), config.waveIntervalSec(),
-                static_cast<unsigned>(config.sunriseMinutes()),
-                static_cast<unsigned>(config.sunsetMinutes()),
-                config.ready() ? "ok" : "fallback");
+  Serial.printf(
+      "CONFIG: fade=%.2f s, interval=%.2f s, waveMin=%u%%, sun=%u/%u min, "
+      "NVS=%s\n",
+      config.fadeTimeSec(), config.waveIntervalSec(),
+      static_cast<unsigned>(config.waveMinPercent()),
+      static_cast<unsigned>(config.sunriseMinutes()),
+      static_cast<unsigned>(config.sunsetMinutes()),
+      config.ready() ? "ok" : "fallback");
   Serial.print(F("PANELS (bottom->top): "));
   for (uint8_t i = 0; i < cfg::kPanelCount; ++i) {
     Serial.printf("%u%s", static_cast<unsigned>(cfg::kPanelPins[i]),

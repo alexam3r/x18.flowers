@@ -36,7 +36,6 @@ class FlowersNetworkManager : public IEffectsObserver {
   void onSunsetStateChanged() override { publishSunsetState(); }
   void onStartWaveStateChanged() override { publishStartWaveState(); }
   void onEffectStateChanged() override { publishEffectState(); }
-  void onNightlightStateChanged() override { publishNightlightState(); }
   void onStatusChanged() override { publishStatus(); }
 
   void publishStatus();
@@ -45,7 +44,6 @@ class FlowersNetworkManager : public IEffectsObserver {
   void publishSunsetState();
   void publishStartWaveState();
   void publishEffectState();
-  void publishNightlightState();
   void publishConfigSwitches();
 
   void publishPanelState(const LedPanel& panel);
@@ -73,6 +71,7 @@ class FlowersNetworkManager : public IEffectsObserver {
   void handleGlobalBrightness(const char* message);
   void handleFadeTime(const char* message);
   void handleInterval(const char* message);
+  void handleWaveMin(const char* message);
   void handleSunriseMinutes(const char* message);
   void handleSunsetMinutes(const char* message);
   void handleBreathingToggle(const char* message);
