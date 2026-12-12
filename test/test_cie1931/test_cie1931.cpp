@@ -27,10 +27,18 @@ void test_curve_is_monotonic() {
   }
 }
 
+void test_luminance_is_continuous_and_monotonic_at_junction() {
+  // Exact CIE1931 slope 903.2963 eliminates the tiny downward dip at L* = 8.0.
+  const float yAt8 = cie1931::percentToLuminance(8.0f);
+  const float yAbove8 = cie1931::percentToLuminance(8.001f);
+  TEST_ASSERT_TRUE(yAbove8 >= yAt8);
+  TEST_ASSERT_FLOAT_WITHIN(1e-5f, yAt8, yAbove8);
+}
+
 void test_low_brightness_is_not_linear() {
   // 1 % must be ~5/4095, not 1 % of the duty range.
   TEST_ASSERT_UINT16_WITHIN(1, 5, cie1931::percentToDuty(1.0f));
-  // The low segment uses L*/902.3 and joins the cubic curve at 8 %.
+  // The low segment joins the cubic curve smoothly at 8 %.
   TEST_ASSERT_UINT16_WITHIN(1, 36, cie1931::percentToDuty(8.0f));
 }
 
@@ -51,6 +59,7 @@ int main(int, char**) {
   RUN_TEST(test_endpoints_match_the_12bit_range);
   RUN_TEST(test_midpoint_is_close_to_755);
   RUN_TEST(test_curve_is_monotonic);
+  RUN_TEST(test_luminance_is_continuous_and_monotonic_at_junction);
   RUN_TEST(test_low_brightness_is_not_linear);
   RUN_TEST(test_input_is_clamped);
   RUN_TEST(test_inverse_mapping);

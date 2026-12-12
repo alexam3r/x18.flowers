@@ -250,7 +250,7 @@ graph TD
 
     LP --> STATE_PUB
     STATE_PUB -->|status JSON & *_state| MQTT
-    WD -->|Timeout > 3m| WIFI
+    WD -->|Timeout > 5m| WIFI
 ```
 
 ---

@@ -1,16 +1,13 @@
 # ============================================================
 # ПАКЕТ: ЦВЕТОЧНЫЙ СТЕЛЛАЖ (спальня, ESP32-C3 SuperMini)
-# Подсветка полок, эффекты, настройки анимации.
+# Подсветка полок, эффекты, настройки анимации, диагностика.
 #
 # Прошивка: x18.flowers (ESP32-C3 SuperMini).
 # MQTT-топики и состояния описаны в README.md.
 #
-# Проверено в Home Assistant и Yandex Smart Home (2026-10-20):
-# конфиг валиден, сущности работают.
-#
 # Сущности light/switch экспортируются в Яндекс Умный Дом.
-# Сущности number зависят от версии интеграции Yandex Smart Home
-# и могут быть доступны только в Home Assistant.
+# Сущности number/select/button/sensor зависят от версии интеграции
+# Yandex Smart Home и доступны в Home Assistant.
 # ============================================================
 
 mqtt:
@@ -27,6 +24,9 @@ mqtt:
       brightness_scale: 100
       payload_on: "ON"
       payload_off: "OFF"
+      availability_topic: "home/flat7/flowers/availability"
+      payload_available: "online"
+      payload_not_available: "offline"
       icon: "mdi:lightbulb-group"
       device: &flower_device
         identifiers: "bedroom_flower_rack"
@@ -36,8 +36,6 @@ mqtt:
         suggested_area: "bedroom"
 
     # Полки 1..5 снизу вверх. У каждой — своё включение и яркость.
-    # panel_N — только командный топик; состояние приходит из panel_N_state.
-    # Дубль состояния в panel_N убран в прошивке, чтобы не было эхо-петли.
     - name: "Полка 1 (низ)"
       unique_id: flowers_panel_1
       state_topic: "home/flat7/flowers/panel_1_state"
@@ -47,6 +45,9 @@ mqtt:
       brightness_scale: 100
       payload_on: "ON"
       payload_off: "OFF"
+      availability_topic: "home/flat7/flowers/availability"
+      payload_available: "online"
+      payload_not_available: "offline"
       icon: "mdi:lightbulb"
       device: *flower_device
 
@@ -59,6 +60,9 @@ mqtt:
       brightness_scale: 100
       payload_on: "ON"
       payload_off: "OFF"
+      availability_topic: "home/flat7/flowers/availability"
+      payload_available: "online"
+      payload_not_available: "offline"
       icon: "mdi:lightbulb"
       device: *flower_device
 
@@ -71,6 +75,9 @@ mqtt:
       brightness_scale: 100
       payload_on: "ON"
       payload_off: "OFF"
+      availability_topic: "home/flat7/flowers/availability"
+      payload_available: "online"
+      payload_not_available: "offline"
       icon: "mdi:lightbulb"
       device: *flower_device
 
@@ -83,6 +90,9 @@ mqtt:
       brightness_scale: 100
       payload_on: "ON"
       payload_off: "OFF"
+      availability_topic: "home/flat7/flowers/availability"
+      payload_available: "online"
+      payload_not_available: "offline"
       icon: "mdi:lightbulb"
       device: *flower_device
 
@@ -95,10 +105,13 @@ mqtt:
       brightness_scale: 100
       payload_on: "ON"
       payload_off: "OFF"
+      availability_topic: "home/flat7/flowers/availability"
+      payload_available: "online"
+      payload_not_available: "offline"
       icon: "mdi:lightbulb"
       device: *flower_device
 
-  # ---------- ВЫКЛЮЧАТЕЛИ: Группы и эффекты ----------
+  # ---------- ВЫКЛЮЧАТЕЛИ: Группы, режимы и управление автоматикой ----------
   switch:
     - name: "Верх стеллажа"
       unique_id: flowers_top_light
@@ -106,6 +119,9 @@ mqtt:
       command_topic: "home/flat7/flowers/topLight"
       payload_on: "ON"
       payload_off: "OFF"
+      availability_topic: "home/flat7/flowers/availability"
+      payload_available: "online"
+      payload_not_available: "offline"
       icon: "mdi:arrow-up-bold"
       device: *flower_device
 
@@ -115,6 +131,9 @@ mqtt:
       command_topic: "home/flat7/flowers/bottomLight"
       payload_on: "ON"
       payload_off: "OFF"
+      availability_topic: "home/flat7/flowers/availability"
+      payload_available: "online"
+      payload_not_available: "offline"
       icon: "mdi:arrow-down-bold"
       device: *flower_device
 
@@ -124,6 +143,9 @@ mqtt:
       command_topic: "home/flat7/flowers/sunrise"
       payload_on: "ON"
       payload_off: "OFF"
+      availability_topic: "home/flat7/flowers/availability"
+      payload_available: "online"
+      payload_not_available: "offline"
       icon: "mdi:weather-sunset-up"
       device: *flower_device
 
@@ -133,24 +155,102 @@ mqtt:
       command_topic: "home/flat7/flowers/sunset"
       payload_on: "ON"
       payload_off: "OFF"
+      availability_topic: "home/flat7/flowers/availability"
+      payload_available: "online"
+      payload_not_available: "offline"
       icon: "mdi:weather-sunset-down"
       device: *flower_device
 
-    # Прошивка не умеет останавливать «Дыхание»: startWave — momentary-триггер.
-    # И ON, и OFF отправляют GO; startWave_state гаснет автоматически после
-    # возврата последней полки. Так сущность остаётся управляемой из Яндекса.
+    - name: "Режим Ночник"
+      unique_id: flowers_nightlight
+      state_topic: "home/flat7/flowers/nightlight_state"
+      command_topic: "home/flat7/flowers/nightlight"
+      payload_on: "ON"
+      payload_off: "OFF"
+      availability_topic: "home/flat7/flowers/availability"
+      payload_available: "online"
+      payload_not_available: "offline"
+      icon: "mdi:weather-night"
+      device: *flower_device
+
+    # Двусторонний выключатель волны «Дыхание»: GO запускает, OFF останавливает.
     - name: "Эффект Волна"
       unique_id: flowers_wave
       state_topic: "home/flat7/flowers/startWave_state"
       command_topic: "home/flat7/flowers/startWave"
       payload_on: "GO"
-      payload_off: "GO"
+      payload_off: "OFF"
+      availability_topic: "home/flat7/flowers/availability"
+      payload_available: "online"
+      payload_not_available: "offline"
       icon: "mdi:waves"
       device: *flower_device
 
+    # Включает/выключает авто-чередование коротких эффектов каждые 8-10 мин (NVS).
+    - name: "Авто-эффекты"
+      unique_id: flowers_auto_effects
+      state_topic: "home/flat7/flowers/config/breathing_state"
+      command_topic: "home/flat7/flowers/config/breathing"
+      payload_on: "ON"
+      payload_off: "OFF"
+      availability_topic: "home/flat7/flowers/availability"
+      payload_available: "online"
+      payload_not_available: "offline"
+      entity_category: config
+      icon: "mdi:auto-fix"
+      device: *flower_device
+
+    # Включает/выключает периодический эффект Glitch каждые 3-4 мин (NVS).
+    - name: "Авто-помехи (Glitch)"
+      unique_id: flowers_auto_glitch
+      state_topic: "home/flat7/flowers/config/glitch_state"
+      command_topic: "home/flat7/flowers/config/glitch"
+      payload_on: "ON"
+      payload_off: "OFF"
+      availability_topic: "home/flat7/flowers/availability"
+      payload_available: "online"
+      payload_not_available: "offline"
+      entity_category: config
+      icon: "mdi:flash-alert-outline"
+      device: *flower_device
+
+  # ---------- ВЫБОР И ПРОСМОТР КОРОТКИХ ЭФФЕКТОВ ----------
+  # Позволяет вручную запустить любой короткий декоративный эффект на горящих
+  # полках и оценить его глазами. Выбор "none" останавливает активный эффект.
+  select:
+    - name: "Запуск эффекта"
+      unique_id: flowers_effect_select
+      state_topic: "home/flat7/flowers/effect_state"
+      command_topic: "home/flat7/flowers/effect"
+      options:
+        - "none"
+        - "breathing"
+        - "clouds"
+        - "shimmer"
+        - "candle"
+        - "storm"
+        - "glitch"
+      availability_topic: "home/flat7/flowers/availability"
+      payload_available: "online"
+      payload_not_available: "offline"
+      icon: "mdi:sparkles"
+      device: *flower_device
+
+  # ---------- КНОПКИ (УВЕДОМЛЕНИЕ / ИНДИКАТОР ПОЛИВА) ----------
+  # Для отдельной полки в автоматизациях HA можно публиковать "1".."5" в
+  # топик home/flat7/flowers/notify.
+  button:
+    - name: "Уведомление (весь стеллаж)"
+      unique_id: flowers_notify_all
+      command_topic: "home/flat7/flowers/notify"
+      payload_press: "all"
+      availability_topic: "home/flat7/flowers/availability"
+      payload_available: "online"
+      payload_not_available: "offline"
+      icon: "mdi:bell-ring-outline"
+      device: *flower_device
+
   # ---------- ЧИСЛА / НАСТРОЙКИ ----------
-  # state_topic читает фактические значения из JSON-телеметрии status.
-  # В Яндекс Умный Дом number-сущности могут не экспортироваться.
   number:
     - name: "Время розжига панели"
       unique_id: flowers_fade_time
@@ -162,6 +262,10 @@ mqtt:
       step: 0.1
       mode: slider
       unit_of_measurement: "s"
+      availability_topic: "home/flat7/flowers/availability"
+      payload_available: "online"
+      payload_not_available: "offline"
+      entity_category: config
       icon: "mdi:timer-outline"
       device: *flower_device
 
@@ -175,5 +279,97 @@ mqtt:
       step: 0.1
       mode: slider
       unit_of_measurement: "s"
+      availability_topic: "home/flat7/flowers/availability"
+      payload_available: "online"
+      payload_not_available: "offline"
+      entity_category: config
       icon: "mdi:clock-outline"
+      device: *flower_device
+
+    - name: "Длительность рассвета"
+      unique_id: flowers_sunrise_minutes
+      command_topic: "home/flat7/flowers/config/sunriseMinutes"
+      state_topic: "home/flat7/flowers/status"
+      value_template: "{{ value_json.config.sunrise_min }}"
+      min: 10
+      max: 180
+      step: 5
+      mode: slider
+      unit_of_measurement: "min"
+      availability_topic: "home/flat7/flowers/availability"
+      payload_available: "online"
+      payload_not_available: "offline"
+      entity_category: config
+      icon: "mdi:weather-sunset-up"
+      device: *flower_device
+
+    - name: "Длительность заката"
+      unique_id: flowers_sunset_minutes
+      command_topic: "home/flat7/flowers/config/sunsetMinutes"
+      state_topic: "home/flat7/flowers/status"
+      value_template: "{{ value_json.config.sunset_min }}"
+      min: 10
+      max: 180
+      step: 5
+      mode: slider
+      unit_of_measurement: "min"
+      availability_topic: "home/flat7/flowers/availability"
+      payload_available: "online"
+      payload_not_available: "offline"
+      entity_category: config
+      icon: "mdi:weather-sunset-down"
+      device: *flower_device
+
+  # ---------- ДИАГНОСТИЧЕСКИЕ СЕНСОРЫ ----------
+  sensor:
+    - name: "Wi-Fi RSSI"
+      unique_id: flowers_rssi
+      state_topic: "home/flat7/flowers/status"
+      value_template: "{{ value_json.system.rssi }}"
+      device_class: signal_strength
+      state_class: measurement
+      unit_of_measurement: "dBm"
+      availability_topic: "home/flat7/flowers/availability"
+      payload_available: "online"
+      payload_not_available: "offline"
+      entity_category: diagnostic
+      icon: "mdi:wifi"
+      device: *flower_device
+
+    - name: "Аптайм"
+      unique_id: flowers_uptime
+      state_topic: "home/flat7/flowers/status"
+      value_template: "{{ value_json.system.uptime }}"
+      device_class: duration
+      state_class: total_increasing
+      unit_of_measurement: "s"
+      availability_topic: "home/flat7/flowers/availability"
+      payload_available: "online"
+      payload_not_available: "offline"
+      entity_category: diagnostic
+      icon: "mdi:clock-check-outline"
+      device: *flower_device
+
+    - name: "Свободная RAM"
+      unique_id: flowers_free_ram
+      state_topic: "home/flat7/flowers/status"
+      value_template: "{{ value_json.system.free_ram }}"
+      state_class: measurement
+      unit_of_measurement: "B"
+      availability_topic: "home/flat7/flowers/availability"
+      payload_available: "online"
+      payload_not_available: "offline"
+      entity_category: diagnostic
+      icon: "mdi:memory"
+      device: *flower_device
+
+    - name: "Причина перезагрузки"
+      unique_id: flowers_reset_reason
+      state_topic: "home/flat7/flowers/status"
+      value_template: "{{ value_json.system.reset_reason }}"
+      availability_topic: "home/flat7/flowers/availability"
+      payload_available: "online"
+      payload_not_available: "offline"
+      entity_category: diagnostic
+      icon: "mdi:restart-alert"
       device: *flower_device

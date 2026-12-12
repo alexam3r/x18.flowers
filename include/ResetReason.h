@@ -1,10 +1,11 @@
 #pragma once
 
+#include <esp_idf_version.h>
 #include <esp_system.h>
 
 // Human-readable reset cause for boot logs and MQTT diagnostics.
-// ESP_RST_SW means ESP.restart() (the connection watchdog or an MQTT reboot
-// command); BROWNNOUT/PANIC/TASK_WDT point at power or firmware problems.
+// ESP_RST_SW means ESP.restart() (watchdog or MQTT reboot command);
+// BROWNOUT/PWR_GLITCH/PANIC/TASK_WDT point at power or firmware problems.
 inline const char* resetReasonName(esp_reset_reason_t reason) {
   switch (reason) {
     case ESP_RST_POWERON:
@@ -25,6 +26,20 @@ inline const char* resetReasonName(esp_reset_reason_t reason) {
       return "DEEPSLEEP";
     case ESP_RST_BROWNOUT:
       return "BROWNOUT";
+    case ESP_RST_SDIO:
+      return "SDIO";
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 0, 0)
+    case ESP_RST_USB:
+      return "USB";
+    case ESP_RST_JTAG:
+      return "JTAG";
+    case ESP_RST_EFUSE:
+      return "EFUSE";
+    case ESP_RST_PWR_GLITCH:
+      return "PWR_GLITCH";
+    case ESP_RST_CPU_LOCKUP:
+      return "CPU_LOCKUP";
+#endif
     default:
       return "UNKNOWN";
   }

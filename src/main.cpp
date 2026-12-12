@@ -1,8 +1,10 @@
 // Entry point. The firmware is fully modular: configuration, five LED panels,
-// the Wi-Fi/MQTT layer and the effects engine (cascades, sunrise, breathing,
-// glitch). setup() initialises; loop() only dispatches updates.
+// the Wi-Fi/MQTT/OTA layer and the effects engine (cascades, sunrise, sunset,
+// nightlight, randomized short effects, glitch and notify). setup() initialises
+// peripherals and hardware TWDT; loop() only dispatches updates.
 
 #include <Arduino.h>
+#include <esp_task_wdt.h>
 
 #include "Cie1931.h"
 #include "Config.h"
@@ -17,11 +19,28 @@ EffectsManager effects;
 
 namespace {
 
+constexpr uint32_t kTaskWdtTimeoutSec = 30;
+
+void initTaskWatchdog() {
+  esp_task_wdt_config_t wdtCfg = {};
+  wdtCfg.timeout_ms = kTaskWdtTimeoutSec * 1000u;
+  wdtCfg.idle_core_mask = 0;
+  wdtCfg.trigger_panic = true;
+
+  // Arduino Core 3.x may have already initialized TWDT; reconfigure in that case.
+  if (esp_task_wdt_init(&wdtCfg) == ESP_ERR_INVALID_STATE) {
+    esp_task_wdt_reconfigure(&wdtCfg);
+  }
+  esp_task_wdt_add(nullptr);
+}
+
 void printBootInfo() {
   Serial.println();
   Serial.println(F("=== flowers-esp32 (ESP32-C3 SuperMini) ==="));
-  Serial.printf("CONFIG: fade=%.2f s, interval=%.2f s, NVS=%s\n",
+  Serial.printf("CONFIG: fade=%.2f s, interval=%.2f s, sun=%u/%u min, NVS=%s\n",
                 config.fadeTimeSec(), config.waveIntervalSec(),
+                static_cast<unsigned>(config.sunriseMinutes()),
+                static_cast<unsigned>(config.sunsetMinutes()),
                 config.ready() ? "ok" : "fallback");
   Serial.print(F("PANELS (bottom->top): "));
   for (uint8_t i = 0; i < cfg::kPanelCount; ++i) {
@@ -46,7 +65,7 @@ void initPanels() {
 }
 
 // Panels stay OFF after boot; only their brightness setpoints are restored.
-// The next ON (manual, voice or group) uses the saved per-panel value.
+// The next ON (manual, voice, group or sunrise) uses the saved per-panel value.
 void restorePanelBrightness() {
   const PanelBrightnessSettings& saved = config.panelBrightness();
   for (uint8_t i = 0; i < cfg::kPanelCount; ++i) {
@@ -77,12 +96,16 @@ void setup() {
   initPanels();
   restorePanelBrightness();
 
-  effects.begin(panels, cfg::kPanelCount, &network);
   network.setEffectsManager(&effects);
   network.begin(panels, cfg::kPanelCount);
+  // Start effects after Wi-Fi is enabled so hardware RNG has full entropy.
+  effects.begin(panels, cfg::kPanelCount, &network);
+
+  initTaskWatchdog();
 }
 
 void loop() {
+  esp_task_wdt_reset();
   for (LedPanel& panel : panels) {
     panel.update();
   }
