@@ -1,17 +1,17 @@
 # Graph Report - flowers  (2026-12-12)
 
 ## Corpus Check
-- 24 files · ~30,230 words
+- 24 files · ~30,248 words
 - Verdict: corpus is large enough that graph structure adds value.
 - Unclassified: 2 file(s) not represented in the graph (top: (none) 1, .ini 1)
 
 ## Summary
-- 764 nodes · 1371 edges · 40 communities (38 shown, 2 thin omitted)
+- 764 nodes · 1370 edges · 40 communities (38 shown, 2 thin omitted)
 - Extraction: 91% EXTRACTED · 9% INFERRED · 0% AMBIGUOUS · INFERRED: 118 edges (avg confidence: 0.88)
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `a8445081`
+- Built from commit: `323a16af`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
@@ -64,21 +64,21 @@
 5. `LedPanel` - 22 edges
 6. `startWave()` - 19 edges
 7. `FlowersNetworkManager::handleMessage()` - 18 edges
-8. `number` - 17 edges
-9. `MockObserver` - 17 edges
-10. `12. Журнал изменений` - 17 edges
+8. `MockObserver` - 17 edges
+9. `12. Журнал изменений` - 17 edges
+10. `number` - 17 edges
 
 ## Surprising Connections (you probably didn't know these)
-- `4. Архитектура` --references--> `FlowersNetworkManager`  [INFERRED]
-  docs/HANDOFF.md → include/NetworkManager.h
 - `4.1. Ответственность модулей` --references--> `FlowersNetworkManager`  [INFERRED]
-  README.md → include/NetworkManager.h
-- `Блок 3 — NetworkManager` --references--> `FlowersNetworkManager`  [INFERRED]
   README.md → include/NetworkManager.h
 - `6.2. Контракт топиков` --references--> `startWave()`  [INFERRED]
   README.md → docs/main.cpp
 - `6.4. Anti-echo и защита от зацикливания` --references--> `startWave()`  [INFERRED]
   README.md → docs/main.cpp
+- `6.7. «Дыхание» и «Glitch» (Блок 6)` --references--> `startWave()`  [INFERRED]
+  README.md → docs/main.cpp
+- `Блок 3 — NetworkManager` --references--> `FlowersNetworkManager`  [INFERRED]
+  README.md → include/NetworkManager.h
 
 ## Import Cycles
 - None detected.
@@ -238,7 +238,7 @@ Cohesion: 0.50
 Nodes (4): PendingPanelAction, active, executeAtMs, turnOn
 
 ## Knowledge Gaps
-- **128 isolated node(s):** `fadeTimeSec`, `waveIntervalSec`, `waveMinPercent`, `sunriseMinutes`, `sunsetMinutes` (+123 more)
+- **128 isolated node(s):** `panelStateCount`, `groupCount`, `sunriseCount`, `sunsetCount`, `startWaveCount` (+123 more)
   These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 356 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
 - **2 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
 
@@ -246,15 +246,15 @@ Nodes (4): PendingPanelAction, active, executeAtMs, turnOn
 _Questions this graph is uniquely positioned to answer:_
 
 - **Why does `EffectsManager` connect `EffectsManager` to `CandleEffect`, `FlowersNetworkManager`, `Config.h`, `BreathingWave`, `NetworkManager.cpp`, `Glitch`, `.onEffectStateChanged`, `.onStatusChanged`, `EffectsManager.cpp`, `6. Сеть и MQTT`, `PendingPanelAction`, `EffectKind`, `FlowersNetworkManager::publishStatus`, `.publishStatus`, `FlowersNetworkManager::handlePanelBrightness`?**
-  _High betweenness centrality (0.283) - this node is a cross-community bridge._
+  _High betweenness centrality (0.281) - this node is a cross-community bridge._
 - **Are the 4 inferred relationships involving `EffectsManager` (e.g. with `FlowersNetworkManager::handleGlobalBrightness()` and `FlowersNetworkManager::handleMessage()`) actually correct?**
   _`EffectsManager` has 4 INFERRED edges - model-reasoned connections that need verification._
-- **What connects `fadeTimeSec`, `waveIntervalSec`, `waveMinPercent` to the rest of the system?**
+- **What connects `panelStateCount`, `groupCount`, `sunriseCount` to the rest of the system?**
   _128 weakly-connected nodes found - possible documentation gaps or missing edges._
 - **Should `Config` be split into smaller, more focused modules?**
   _Cohesion score 0.05263157894736842 - nodes in this community are weakly interconnected._
 - **Why does `FlowersNetworkManager` connect `FlowersNetworkManager` to `Config`, `Config.h`, `NetworkManager.cpp`, `x18.flowers — умный свет для цветочного стеллажа`, `12. Журнал изменений`, `.publishSunriseState`, `5.2. Остальные топики`, `EffectKind`, `FlowersNetworkManager::publishAllStates`, `FlowersNetworkManager::update`, `FlowersNetworkManager::publishStatus`, `.publishStatus`, `startWave`, `FlowersNetworkManager::handlePanelBrightness`?**
-  _High betweenness centrality (0.226) - this node is a cross-community bridge._
+  _High betweenness centrality (0.229) - this node is a cross-community bridge._
 - **Are the 3 inferred relationships involving `FlowersNetworkManager` (e.g. with `4. Архитектура` and `4.1. Ответственность модулей`) actually correct?**
   _`FlowersNetworkManager` has 3 INFERRED edges - model-reasoned connections that need verification._
 - **Should `docs/main.cpp` be split into smaller, more focused modules?**

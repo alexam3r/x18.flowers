@@ -9,8 +9,8 @@
 
 namespace {
 constexpr uint32_t kCandleFrameMs = 30;
-constexpr uint32_t kCandleTotalMs = 20000;  // 20 s gentle decorative flicker
-constexpr uint32_t kCandleRampMs = 2000;
+constexpr uint32_t kCandleTotalMs = 15000;  // 15 s decorative flicker
+constexpr uint32_t kCandleRampMs = 1500;
 
 inline float smoothstep01(float t) {
   if (t <= 0.0f) return 0.0f;
@@ -923,7 +923,7 @@ bool EffectsManager::startCandleEffect(bool requireAllOn) {
   _candle.lastFrameMs = now - kCandleFrameMs;
   resetAutoEffectSchedule();
 
-  FLOWERS_LOGLN("EFFECTS: candle started (20 s)");
+  FLOWERS_LOGLN("EFFECTS: candle started (15 s)");
   if (_observer != nullptr) {
     _observer->onEffectStateChanged();
   }
@@ -965,7 +965,8 @@ void EffectsManager::updateCandleEffect() {
     const float wave = 0.50f * std::sin(tSec * 2.1f + fi * 1.7f) +
                        0.30f * std::sin(tSec * 4.7f + fi * 3.1f) +
                        0.20f * std::sin(tSec * 8.3f + fi * 0.9f);
-    float outPercent = base * (1.0f + 0.16f * env * wave);
+    // Asymmetric flicker: +16% peak, -30% trough (~14% deeper dimming).
+    float outPercent = base * (1.0f + env * (-0.07f + 0.23f * wave));
     if (outPercent < 1.0f) outPercent = 1.0f;
     if (outPercent > 100.0f) outPercent = 100.0f;
     _panels[i].setEffectPercent(outPercent, true);

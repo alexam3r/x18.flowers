@@ -303,10 +303,12 @@ void test_candle_and_glitch_exact_pwm_restore() {
     expectedDuty[i] = cie1931::percentToDuty(static_cast<float>(levels[i]));
   }
 
-  // Candle runs 20 s and restores exact PWM on completion.
+  // Candle runs 15 s and restores exact PWM on completion.
   TEST_ASSERT_TRUE(effects.startEffect(EffectKind::Candle));
   TEST_ASSERT_EQUAL_STRING("candle", effects.activeEffectName());
-  tickAll(50, 21000);
+  tickAll(50, 14000);
+  TEST_ASSERT_EQUAL_STRING("candle", effects.activeEffectName());
+  tickAll(50, 1500);
   TEST_ASSERT_EQUAL_STRING("none", effects.activeEffectName());
   for (uint8_t i = 0; i < cfg::kPanelCount; ++i) {
     TEST_ASSERT_EQUAL_UINT16(expectedDuty[i], panels[i].currentDuty());
