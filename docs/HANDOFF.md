@@ -7,7 +7,8 @@
 настраиваемую глубину волны (`waveMin` 5..45 % ± 5 %), «Свечу» (`candle`),
 Glitch, обновлённые диапазоны `fadeTime` (0.1..2.5 с) и `interval` (0.1..2.0 с),
 LWT `availability`, точные MQTT-подписки без `#`, умный Wi-Fi watchdog + TWDT,
-`ArduinoOTA` (`min_spiffs.csv`), расширенные MySQL/Node-RED/HA и 16 host-тестов
+`ArduinoOTA` (`min_spiffs.csv`, DHCP/mDNS-имя `ESP-Flowers`, профиль VS Code
+`esp32-c3-ota`), расширенные MySQL/Node-RED/HA и 16 host-тестов
 (`test_cie1931` + `test_effects`).
 
 > Сырой лог переписки в репозиторий не добавляем: в нём встречались реальные

@@ -6,9 +6,9 @@
     "semantic_hash": ""
   },
   "include/Config.h": {
-    "mtime": 1797103735.5553818,
-    "seen": 1797103837.3398068,
-    "ast_hash": "c83327108581dfa279f5abdf56e5fb5f",
+    "mtime": 1797118802.982764,
+    "seen": 1797118895.549245,
+    "ast_hash": "07dbf448e9b62e55bd73a9805aee3d61",
     "semantic_hash": ""
   },
   "src/Config.cpp": {
@@ -30,9 +30,9 @@
     "semantic_hash": ""
   },
   "README.md": {
-    "mtime": 1797103829.9633749,
-    "seen": 1797103837.339974,
-    "ast_hash": "07112094af1e92dc25a036bc5f03ef06",
+    "mtime": 1797118865.7690241,
+    "seen": 1797118895.5494366,
+    "ast_hash": "ef85d7439b8169fe03088416c84e7095",
     "semantic_hash": ""
   },
   "include/Cie1931.h": {
@@ -60,9 +60,9 @@
     "semantic_hash": ""
   },
   "src/NetworkManager.cpp": {
-    "mtime": 1797103783.2383885,
-    "seen": 1797103837.3399081,
-    "ast_hash": "708e46bd24df6dfde6c1aa87d6314fb4",
+    "mtime": 1797118802.9947643,
+    "seen": 1797118895.5493624,
+    "ast_hash": "71d06145b459f4fed07cab13496256e2",
     "semantic_hash": ""
   },
   "AGENTS.md": {
@@ -96,9 +96,9 @@
     "semantic_hash": ""
   },
   "docs/HANDOFF.md": {
-    "mtime": 1797101310.1826508,
-    "seen": 1797101624.5216477,
-    "ast_hash": "e93fa0cd9bc13bde3254c4b7973513ee",
+    "mtime": 1797118865.7840245,
+    "seen": 1797118895.5494375,
+    "ast_hash": "a3eb79df2cc7a6bcee12185a75f82925",
     "semantic_hash": ""
   },
   "docs/flowers.yaml": {
@@ -135,6 +135,12 @@
     "mtime": 1797102686.4557858,
     "seen": 1797102699.701665,
     "ast_hash": "883c5eb7866b9eb86d635f497421e956",
+    "semantic_hash": ""
+  },
+  "scripts/ota_config.py": {
+    "mtime": 1797118809.8719022,
+    "seen": 1797118895.5493183,
+    "ast_hash": "f20da9376cd810bcd1f6bbc2b3db1f5e",
     "semantic_hash": ""
   }
 }

@@ -164,7 +164,11 @@ void FlowersNetworkManager::update() {
   if (!_wifiConnected) {
     _wifiConnected = true;
     applyWifiRadioSettings();
-    Serial.println("NET: Wi-Fi connected");
+    const IPAddress ip = WiFi.localIP();
+    Serial.printf("NET: Wi-Fi connected (host=%s, ip=%u.%u.%u.%u)\n",
+                  cfg::kDeviceHostname, static_cast<unsigned>(ip[0]),
+                  static_cast<unsigned>(ip[1]), static_cast<unsigned>(ip[2]),
+                  static_cast<unsigned>(ip[3]));
     resolveBroker();
     initOta();
     _wifiRetryIntervalMs = kWifiMinRetryMs;
@@ -216,7 +220,13 @@ void FlowersNetworkManager::applyWifiRadioSettings() {
 }
 
 bool FlowersNetworkManager::connectWifi() {
+  // Set hostname BEFORE WiFi.mode(WIFI_STA): in Arduino Core 3.x, enabling STA
+  // copies NetworkManager::getHostname() into esp_netif_set_hostname(), which
+  // sends DHCP Option 12 ("ESP-Flowers") to the router (MikroTik Active Host
+  // Name). Also apply directly to WiFi.STA in case STA was already enabled.
+  WiFi.setHostname(cfg::kDeviceHostname);
   WiFi.mode(WIFI_STA);
+  WiFi.STA.setHostname(cfg::kDeviceHostname);
   WiFi.setAutoReconnect(true);
   applyWifiRadioSettings();
 
@@ -239,6 +249,11 @@ bool FlowersNetworkManager::connectWifi() {
 
   if (WiFi.status() == WL_CONNECTED) {
     applyWifiRadioSettings();
+    const IPAddress ip = WiFi.localIP();
+    Serial.printf("NET: Wi-Fi connected (host=%s, ip=%u.%u.%u.%u)\n",
+                  cfg::kDeviceHostname, static_cast<unsigned>(ip[0]),
+                  static_cast<unsigned>(ip[1]), static_cast<unsigned>(ip[2]),
+                  static_cast<unsigned>(ip[3]));
     return true;
   }
   return false;
@@ -247,7 +262,7 @@ bool FlowersNetworkManager::connectWifi() {
 void FlowersNetworkManager::initOta() {
   if (_otaInitialized) return;
 
-  ArduinoOTA.setHostname(cfg::kClientId);
+  ArduinoOTA.setHostname(cfg::kDeviceHostname);
 #ifdef OTA_PASS
   ArduinoOTA.setPassword(OTA_PASS);
 #else
@@ -270,7 +285,7 @@ void FlowersNetworkManager::initOta() {
   ArduinoOTA.begin();
   _otaInitialized = true;
   const IPAddress ip = WiFi.localIP();
-  Serial.printf("OTA: ready on %s (%u.%u.%u.%u)\n", cfg::kClientId,
+  Serial.printf("OTA: ready on %s.local (%u.%u.%u.%u)\n", cfg::kDeviceHostname,
                 static_cast<unsigned>(ip[0]), static_cast<unsigned>(ip[1]),
                 static_cast<unsigned>(ip[2]), static_cast<unsigned>(ip[3]));
 }
@@ -303,7 +318,9 @@ void FlowersNetworkManager::resetWifiStack() {
   esp_task_wdt_reset();
   delay(100);
 
+  WiFi.setHostname(cfg::kDeviceHostname);
   WiFi.mode(WIFI_STA);
+  WiFi.STA.setHostname(cfg::kDeviceHostname);
   WiFi.setAutoReconnect(true);
   WiFi.begin(WIFI_SSID, WIFI_PASS);
   applyWifiRadioSettings();

@@ -28,7 +28,9 @@ HA-пакет [`docs/flowers.yaml`](docs/flowers.yaml) валиден, инте�
   выбор эффекта (`breathing`/`candle`/`glitch`) и отключение авто-эффектов/Glitch
   через HA/MQTT (`config/breathing`, `config/glitch`, `startWave OFF`); диапазоны
   `fadeTime` (`0.1..2.5` с) и `interval` (`0.1..2.0` с);
-- **Сеть, надёжность и OTA:** LWT `availability` (`online`/`offline`), точные
+- **Сеть, надёжность и OTA:** имя устройства в DHCP Option 12 и mDNS —
+  **`ESP-Flowers`** (отображается в MikroTik **DHCP Server → Leases → Active
+  Host Name**), LWT `availability` (`online`/`offline`), точные
   подписки только на командные топики (без `#` и без эха `status`), ноль
   динамических аллокаций в `loop()` (`snprintf` в буфер `_statusBuf[768]` без
   `ArduinoJson` и `String`), быстрый 250 мс TCP-таймаут с exponential backoff,
@@ -38,7 +40,7 @@ HA-пакет [`docs/flowers.yaml`](docs/flowers.yaml) валиден, инте�
   критическом истощении `< 16 КБ` дольше 60 с), аппаратный TWDT (30 с),
   неблокирующий USB-CDC (`Serial.setTxTimeoutMs(0)`), 64-битный `uptime`,
   полный набор `ResetReason` для ESP-IDF 5.x, разметка `min_spiffs.csv` +
-  **ArduinoOTA**;
+  **ArduinoOTA** с готовым профилем VS Code (`esp32-c3-ota`);
 - **Тесты и интеграции:** добавлен HAL (`PlatformHal`, `IEffectsObserver`) и
   host-тесты для `LedPanel` и `EffectsManager`; обновлены
   [`docs/flowers.yaml`](docs/flowers.yaml), [`docs/flowers.sql`](docs/flowers.sql)
@@ -261,25 +263,32 @@ PWM = round(Y * 4095)
 - **Брокер:** адрес не хардкодится. После подключения к Wi-Fi берётся
   `IPAddress brokerIP = WiFi.gatewayIP();` (брокер на MikroTik является
   шлюзом по умолчанию), порт `1883`.
-- **Client ID:** строго `flowers-esp32`.
+- **DHCP Hostname:** `ESP-Flowers` (`cfg::kDeviceHostname`). Задаётся до
+  `WiFi.mode(WIFI_STA)` (и дублируется на `WiFi.STA`) при старте и при сбросе
+  радиостека, чтобы в DHCP Option 12 на роутере (MikroTik RB5009: **IP → DHCP
+  Server → Leases → Active Host Name**) всегда отображалось `ESP-Flowers`.
+- **Client ID (MQTT):** строго `flowers-esp32`.
 - **База топиков:** `home/flat7/flowers/`.
 - **Wi-Fi:** `WiFi.setSleep(false)` и `WiFi.setTxPower(WIFI_POWER_19_5dBm)` —
   обязательны для стабильности C3 SuperMini со слабой керамической антенной.
-- **MQTT-буфер:** 768 байт; сериализация `status` идёт в стэковый `char[]` с
-  проверкой переполнения и результата `_mqtt.publish()`.
+- **MQTT-буфер:** 768 байт; сериализация `status` идёт в статический буфер
+  `_statusBuf[768]` (`std::snprintf`, 0 аллокаций) с проверкой переполнения и
+  результата `_mqtt.publish()`.
 - **Таймауты и non-blocking MQTT:** TCP-предпроверка через
   `_wifiClient.connect(ip, port, 250)` (≤ 250 мс вместо 2-секундной блокировки),
   socket timeout 1 с, exponential backoff MQTT-реконнекта `5 → 10 → 20 → 30` с.
   При потере Wi-Fi дольше 60 с выполняется полный `WiFi.disconnect(false)` +
-  `WiFi.begin(...)`.
+  `WiFi.begin(...)`, а раз в 5 мин — сброс радиостека `WIFI_OFF → WIFI_STA`
+  без перезагрузки МК.
 - **LWT (`availability`):** при подключении задаётся Last Will
   `home/flat7/flowers/availability = offline` (retained), сразу после
   подключения публикуется `online` (retained).
 - **Подписки:** точные подписки только на командные топики (без `#`). Собственные
   `status` и `*_state` больше не возвращаются эхом на контроллер.
-- **OTA:** `ArduinoOTA` на хосте `flowers-esp32` (пароль `OTA_PASS` из
-  `Secrets.h`, при отсутствии — `MQTT_PASS`); таблица разделов
-  `min_spiffs.csv` (1,9 МБ × 2 слота).
+- **OTA:** `ArduinoOTA` на хосте `ESP-Flowers` (`ESP-Flowers.local`, пароль
+  `OTA_PASS` из `Secrets.h`, при отсутствии — `MQTT_PASS`); таблица разделов
+  `min_spiffs.csv` (1,9 МБ × 2 слота). Готовый профиль VS Code/PlatformIO:
+  `esp32-c3-ota` (см. раздел 9.3.2).
 
 ### 6.2. Контракт топиков
 
@@ -692,11 +701,13 @@ switch «Режим Закат».
 
 ### 9.1. Требования
 
-- PlatformIO Core (CLI) или PlatformIO IDE.
-- USB-кабель к ESP32-C3 SuperMini (native USB-CDC).
+- VS Code + расширение **PlatformIO IDE** (Ubuntu 26.04) либо PlatformIO Core (CLI).
+- USB-кабель к ESP32-C3 SuperMini (native USB-CDC) — нужен только для первой
+  прошивки (разметка `min_spiffs.csv`) или аварийного восстановления; далее
+  прошивка обновляется по воздуху (OTA).
 - PlatformIO-платформа `espressif32@8.0.0` (закреплена в `platformio.ini`),
   Arduino Core 3.x.
-- Библиотеки: `knolleary/PubSubClient@^2.8`, `bblanchon/ArduinoJson@^7.0`.
+- Библиотеки: `knolleary/PubSubClient@^2.8`.
 
 ### 9.2. Секреты
 
@@ -705,19 +716,101 @@ cp include/Secrets.h.example include/Secrets.h
 $EDITOR include/Secrets.h
 ```
 
-Заполните `WIFI_SSID`, `WIFI_PASS`, `MQTT_USER`, `MQTT_PASS`.
+Заполните `WIFI_SSID`, `WIFI_PASS`, `MQTT_USER`, `MQTT_PASS`. При желании
+задайте отдельный пароль `OTA_PASS` (если не указан — для OTA используется
+`MQTT_PASS`) и опциональный `OTA_HOST` (IP-адрес устройства для OTA-профиля
+VS Code).
 Файл `include/Secrets.h` уже в `.gitignore` — коммитить его нельзя.
 
 ### 9.3. Сборка и прошивка
 
+#### 9.3.1. Прошивка по USB (профиль `esp32-c3-devkitm-1`)
+
+Используется при первом переходе на разметку `min_spiffs.csv` или если устройство
+недоступно по сети:
+
 ```bash
-pio run                     # сборка
-pio run -t upload           # прошивка
+pio run                     # сборка (профиль по умолчанию: esp32-c3-devkitm-1)
+pio run -t upload           # прошивка по USB
 pio device monitor -b 115200
 ```
 
 В `platformio.ini` заданы `monitor_speed = 115200`, `upload_speed = 115200`,
 `ARDUINO_USB_CDC_ON_BOOT=1`, `ARDUINO_USB_MODE=1`.
+
+#### 9.3.2. Прошивка по воздуху (OTA) из VS Code на Ubuntu 26.04
+
+В [`platformio.ini`](platformio.ini) добавлен отдельный профиль
+**`esp32-c3-ota`**, который наследует все настройки сборки от
+`esp32-c3-devkitm-1`, но загружает прошивку по протоколу `espota`.
+Скрипт [`scripts/ota_config.py`](scripts/ota_config.py) автоматически читает
+пароль (`OTA_PASS` или `MQTT_PASS`) из `include/Secrets.h` — хранить пароль в
+`platformio.ini` или вводить его вручную не нужно.
+
+**Как найти устройство в MikroTik RB5009:**
+
+1. Откройте WinBox / WebFig → **IP → DHCP Server → Leases**.
+2. Найдите строку с **Active Host Name = `ESP-Flowers`**.
+3. *Рекомендуется:* нажмите **Make Static** на этой аренде, чтобы роутер всегда
+   выдавал контроллеру один и тот же IP-адрес.
+
+**Как прошить по OTA прямо из VS Code (не подключая USB):**
+
+- **Способ 1 (в один клик, не меняя профиль по умолчанию):**
+  1. Нажмите на иконку **PlatformIO** (голова муравья) на левой панели VS Code.
+  2. Раскройте **PROJECT TASKS → `esp32-c3-ota` → General**.
+  3. Нажмите **Upload** — PlatformIO сам соберёт прошивку, подхватит пароль из
+     `include/Secrets.h` и зальёт её по Wi-Fi.
+- **Способ 2 (через переключатель профилей в нижней строке состояния VS Code):**
+  1. В нижней синей панели VS Code кликните по текущему профилю
+     `Default (esp32-c3-devkitm-1)`.
+  2. В выпадающем списке сверху выберите **`env:esp32-c3-ota`**.
+  3. Нажмите кнопку **Upload (`→`)** в нижней панели (или `Ctrl+Alt+U`).
+  4. При необходимости верните `Default (esp32-c3-devkitm-1)` для USB/монитора.
+- **Способ 3 (из встроенного терминала VS Code):**
+  ```bash
+  pio run -e esp32-c3-ota -t upload
+  ```
+
+> **Как поменять IP-адрес, если он изменился (или не работает mDNS):**
+>
+> По умолчанию в `[env:esp32-c3-ota]` прописано `upload_port = ESP-Flowers.local`.
+> На Ubuntu 26.04 служба `avahi-daemon` работает из коробки, поэтому в одной
+> подсети с MikroTik OTA находит устройство по имени даже после смены IP.
+>
+> Если mDNS недоступен (разные VLAN/подсети, отключён multicast) или нужен
+> прямой IP — посмотрите новый адрес `ESP-Flowers` в MikroTik (**IP → DHCP
+> Server → Leases**) и обновите его одним из трёх способов:
+>
+> 1. **Через `include/Secrets.h` (рекомендуется — `git status` остаётся чистым):**
+>    раскомментируйте или обновите строку
+>    ```cpp
+>    #define OTA_HOST "192.168.88.50"
+>    ```
+>    (подставьте актуальный IP). Скрипт `scripts/ota_config.py` автоматически
+>    подставит этот адрес вместо `ESP-Flowers.local`.
+> 2. **Напрямую в [`platformio.ini`](platformio.ini):** в секции
+>    `[env:esp32-c3-ota]` замените строку
+>    ```ini
+>    upload_port = 192.168.88.50
+>    ```
+>    *(Учтите, что изменение `platformio.ini` будет видно в `git status` —
+>    не коммитьте временный локальный IP, если не хотите хранить его в Git.)*
+> 3. **Разово в терминале VS Code без правки файлов:**
+>    ```bash
+>    pio run -e esp32-c3-ota -t upload --upload-port 192.168.88.50
+>    ```
+
+> **Важно для Ubuntu 26.04 (файрвол `ufw`):**
+> Во время ArduinoOTA ноутбук шлёт UDP-приглашение на порт `3232` ESP32, после
+> чего **ESP32 сам открывает обратное TCP-соединение на ноутбук**, чтобы скачать
+> бинарник. Если на ноутбуке включён `ufw` (`sudo ufw status`), он может
+> заблокировать этот обратный поток (ошибка `No response from device` или
+> таймаут). В этом случае разрешите трафик из домашней подсети MikroTik:
+> ```bash
+> sudo ufw allow from 192.168.88.0/24 comment 'Allow ESP32 OTA'
+> ```
+> *(Подставьте свою подсеть, например `192.168.1.0/24` или `10.0.0.0/24`.)*
 
 ### 9.4. Тесты
 
@@ -977,6 +1070,26 @@ MySQL/Node-RED, очистка retained-команд) проверена сбо�
 ---
 
 ## 12. Журнал изменений
+
+### v2.3 — DHCP-имя хоста `ESP-Flowers` и профиль OTA для VS Code
+
+- **DHCP Hostname `ESP-Flowers`:** добавлена константа `cfg::kDeviceHostname = "ESP-Flowers"`.
+  В `connectWifi()` и `resetWifiStack()` имя устанавливается **до**
+  `WiFi.mode(WIFI_STA)` (и дублируется через `WiFi.STA.setHostname()`), что
+  гарантирует передачу DHCP Option 12 в Arduino Core 3.x и отображение
+  **`ESP-Flowers`** в графе **Active Host Name** в MikroTik RB5009
+  (**IP → DHCP Server → Leases**).
+- **ArduinoOTA / mDNS:** хост OTA синхронизирован с `ESP-Flowers`
+  (`ESP-Flowers.local`); MQTT Client ID остался без изменений (`flowers-esp32`).
+- **Профиль OTA для VS Code (`esp32-c3-ota`):** в [`platformio.ini`](platformio.ini)
+  добавлено окружение `[env:esp32-c3-ota]` (`upload_protocol = espota`,
+  `upload_port = ESP-Flowers.local`) и скрипт
+  [`scripts/ota_config.py`](scripts/ota_config.py), автоматически подтягивающий
+  пароль (`OTA_PASS`/`MQTT_PASS`) и опциональный `OTA_HOST` из git-ignored
+  `include/Secrets.h`.
+- **Документация:** раздел 9.3 [`README.md`](README.md) дополнен пошаговой
+  инструкцией OTA-прошивки из VS Code на Ubuntu 26.04, описанием трёх способов
+  смены IP-адреса при изменении DHCP-аренды и ремаркой по `ufw`.
 
 ### v2.2 — стрессоустойчивость связи без перезагрузок и нулевые аллокации памяти
 

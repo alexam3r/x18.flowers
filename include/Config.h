@@ -33,6 +33,10 @@ constexpr uint32_t kPwmMaxDuty = (1u << kPwmResolutionBits) - 1u;  // 4095
 constexpr uint32_t kFadeUpdateIntervalMs = 15;
 
 // --- Network ---------------------------------------------------------------
+// DHCP Option 12 hostname (Active Host Name in MikroTik DHCP Leases) and mDNS
+// hostname for ArduinoOTA (ESP-Flowers.local).
+constexpr char kDeviceHostname[] = "ESP-Flowers";
+// MQTT Client ID (strict contract).
 constexpr char kClientId[] = "flowers-esp32";
 constexpr uint16_t kMqttPort = 1883;
 constexpr char kTopicBase[] = "home/flat7/flowers/";
