@@ -6,9 +6,9 @@
     "semantic_hash": ""
   },
   "include/Config.h": {
-    "mtime": 1797101310.1950474,
-    "seen": 1797101624.5215764,
-    "ast_hash": "3224e63d10f5749777d085c5ee147fb2",
+    "mtime": 1797102662.3752942,
+    "seen": 1797102699.7015326,
+    "ast_hash": "4eee36a472287192dcf45f3172830d45",
     "semantic_hash": ""
   },
   "src/Config.cpp": {
@@ -30,9 +30,9 @@
     "semantic_hash": ""
   },
   "README.md": {
-    "mtime": 1797101585.8602943,
-    "seen": 1797101624.5216463,
-    "ast_hash": "26e2c46f81549cd3ea3a1be77a4dd03a",
+    "mtime": 1797102662.7163012,
+    "seen": 1797102699.7017007,
+    "ast_hash": "1ac94856b73567be1680c8560113b221",
     "semantic_hash": ""
   },
   "include/Cie1931.h": {
@@ -72,15 +72,15 @@
     "semantic_hash": ""
   },
   "include/EffectsManager.h": {
-    "mtime": 1797101310.195387,
-    "seen": 1797101624.521578,
-    "ast_hash": "f627f0486c2ba63791df6db7cb64b468",
+    "mtime": 1797102662.412295,
+    "seen": 1797102699.7015343,
+    "ast_hash": "e6147ee97c8fa420237084cbf2242c93",
     "semantic_hash": ""
   },
   "src/EffectsManager.cpp": {
-    "mtime": 1797101585.8042932,
-    "seen": 1797101624.521589,
-    "ast_hash": "edc1f3126a273286a1f9fa1b15ad7215",
+    "mtime": 1797102662.461296,
+    "seen": 1797102699.7016122,
+    "ast_hash": "5ff28ea9bddd97ff1aaa3a02a03cdf4f",
     "semantic_hash": ""
   },
   "docs/convert_json.js": {
@@ -132,9 +132,9 @@
     "semantic_hash": ""
   },
   "test/test_effects/test_effects.cpp": {
-    "mtime": 1797101585.8312938,
-    "seen": 1797101624.521597,
-    "ast_hash": "230e08bdc35c791b799c8deea0534d0d",
+    "mtime": 1797102686.4557858,
+    "seen": 1797102699.701665,
+    "ast_hash": "883c5eb7866b9eb86d635f497421e956",
     "semantic_hash": ""
   }
 }

@@ -192,23 +192,58 @@ void test_sunset_no_flash_override_flag_and_off_behaviour() {
   TEST_ASSERT_FLOAT_WITHIN(0.5f, 15.0f, panels[0].currentPercent());
   TEST_ASSERT_FLOAT_WITHIN(0.5f, 40.0f, panels[1].currentPercent());
 
+  // stopSunset() during active sunset fades all panels simultaneously over
+  // fadeTimeSec (not an abrupt 0.1 s snap off) and publishes status once.
+  TEST_ASSERT_TRUE(config.setFadeTimeSec(2.0f));
   observer.reset();
   effects.stopSunset();
   TEST_ASSERT_FALSE(effects.sunsetActive());
   TEST_ASSERT_EQUAL_INT(1, observer.statusCount);
-  tickAll(20, 150);
+
+  // Mid-fade (1.0 s): all panels are fading smoothly, not snapped to 0 yet.
+  tickAll(20, 1000);
   for (uint8_t i = 0; i < cfg::kPanelCount; ++i) {
     TEST_ASSERT_FALSE(panels[i].isOn());
+    TEST_ASSERT_TRUE(panels[i].isFading());
+    TEST_ASSERT_TRUE(panels[i].currentDuty() > 0);
+  }
+
+  // End of fade (2.0 s): all panels off and saved NVS setpoints untouched.
+  tickAll(20, 1050);
+  for (uint8_t i = 0; i < cfg::kPanelCount; ++i) {
+    TEST_ASSERT_FALSE(panels[i].isFading());
+    TEST_ASSERT_EQUAL_UINT16(0, panels[i].currentDuty());
     TEST_ASSERT_EQUAL_FLOAT(static_cast<float>(levels[i]),
                             panels[i].brightnessPercent());
+  }
+
+  // fullLight ON during active sunrise fades all panels simultaneously from
+  // their current sunrise level up to their NVS setpoints over fadeTimeSec.
+  TEST_ASSERT_TRUE(config.setSunriseMinutes(10));
+  TEST_ASSERT_TRUE(effects.startSunrise());
+  tickAll(1000, 120000);  // 20% into sunrise
+  effects.setFullLight(true);
+  TEST_ASSERT_FALSE(effects.sunriseActive());
+  tickAll(20, 1000);  // mid-fade: every shelf is smoothly rising together
+  for (uint8_t i = 0; i < cfg::kPanelCount; ++i) {
+    TEST_ASSERT_TRUE(panels[i].isOn());
+    TEST_ASSERT_TRUE(panels[i].isFading());
+  }
+  tickAll(20, 1050);  // end of fade: exact NVS setpoints reached
+  for (uint8_t i = 0; i < cfg::kPanelCount; ++i) {
+    TEST_ASSERT_FALSE(panels[i].isFading());
+    TEST_ASSERT_EQUAL_UINT16(
+        cie1931::percentToDuty(static_cast<float>(levels[i])),
+        panels[i].currentDuty());
   }
 
   // stopSunset() when inactive still turns shelf off (per user requirement).
   turnAllPanelsOnSteady(levels);
   effects.stopSunset();
-  tickAll(50, 4000);
+  tickAll(50, 4500);
   for (uint8_t i = 0; i < cfg::kPanelCount; ++i) {
     TEST_ASSERT_FALSE(panels[i].isOn());
+    TEST_ASSERT_EQUAL_UINT16(0, panels[i].currentDuty());
   }
 }
 

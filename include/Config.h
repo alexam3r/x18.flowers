@@ -95,7 +95,6 @@ constexpr uint8_t kWifiConnectRetries = 20;
 // Sunrise & Sunset: every active panel ramps linearly in perceived lightness L*
 // between 0% and its NVS setpoint over the configured duration (default 2 h).
 constexpr uint32_t kSunStepMs = 500;
-constexpr float kSunsetQuickOffSec = 0.1f;
 
 // Breathing half-cycle duration (down to wave floor, then back to setpoint).
 constexpr float kBreathHalfDurationSec = 2.0f;

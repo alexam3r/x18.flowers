@@ -392,7 +392,7 @@ void EffectsManager::stopSunset() {
 
   uint8_t all[cfg::kPanelCount];
   for (uint8_t i = 0; i < _panelCount; ++i) all[i] = i;
-  turnPanelsOffQuick(all, _panelCount);
+  setPanelsSimultaneous(all, _panelCount, false);
 
   if (_observer != nullptr) {
     _observer->onSunsetStateChanged();
@@ -485,12 +485,13 @@ bool EffectsManager::anySunsetPanelActive() const {
 // ---------------------------------------------------------------------------
 // Group commands (full / top / bottom) with per-panel cascades & anti-echo
 // ---------------------------------------------------------------------------
-void EffectsManager::turnPanelsOffQuick(const uint8_t* indices, uint8_t count) {
+void EffectsManager::setPanelsSimultaneous(const uint8_t* indices,
+                                           uint8_t count, bool turnOn) {
   for (uint8_t k = 0; k < count; ++k) {
     const uint8_t i = indices[k];
     if (i >= _panelCount) continue;
     _pending[i].active = false;
-    _panels[i].setOn(false, cfg::kSunsetQuickOffSec);
+    _panels[i].setOn(turnOn, config.fadeTimeSec());
     if (_observer != nullptr) {
       _observer->onPanelStateChanged(_panels[i]);
     }
@@ -518,11 +519,13 @@ void EffectsManager::setFullLight(bool on) {
   const bool leftSunrise = cancelSunriseSilent();
   const bool leftSunset = cancelSunsetSilent();
 
-  if (!on && (hadSunset || hadSunrise)) {
+  if (hadSunset || hadSunrise) {
+    // Exiting Sunrise/Sunset fades all shelves simultaneously over fadeTimeSec
+    // (to 0% on OFF, or from current level to NVS setpoints on ON).
     cancelAllCascades();
     uint8_t all[cfg::kPanelCount];
     for (uint8_t i = 0; i < _panelCount; ++i) all[i] = i;
-    turnPanelsOffQuick(all, _panelCount);
+    setPanelsSimultaneous(all, _panelCount, on);
     if (_observer != nullptr) {
       if (leftSunrise) _observer->onSunriseStateChanged();
       if (leftSunset) _observer->onSunsetStateChanged();
@@ -532,15 +535,7 @@ void EffectsManager::setFullLight(bool on) {
     return;
   }
 
-  if (_observer != nullptr) {
-    if (leftSunrise) _observer->onSunriseStateChanged();
-    if (leftSunset) _observer->onSunsetStateChanged();
-  }
-
   scheduleCascade(sequence, _panelCount, on);
-  if ((leftSunrise || leftSunset) && _observer != nullptr) {
-    _observer->onStatusChanged();
-  }
 }
 
 void EffectsManager::setTopLight(bool on) {
@@ -578,8 +573,8 @@ void EffectsManager::setTopLight(bool on) {
     if (cancelSunsetPanelSilent(i)) sunsetEnded = true;
   }
 
-  if (topInSunMode && !on) {
-    turnPanelsOffQuick(sequence, count);
+  if (topInSunMode) {
+    setPanelsSimultaneous(sequence, count, on);
     if (_observer != nullptr) {
       if (sunriseEnded) _observer->onSunriseStateChanged();
       if (sunsetEnded) _observer->onSunsetStateChanged();
@@ -589,15 +584,7 @@ void EffectsManager::setTopLight(bool on) {
     return;
   }
 
-  if (_observer != nullptr) {
-    if (sunriseEnded) _observer->onSunriseStateChanged();
-    if (sunsetEnded) _observer->onSunsetStateChanged();
-  }
-
   scheduleCascade(sequence, count, on);
-  if ((sunriseEnded || sunsetEnded) && _observer != nullptr) {
-    _observer->onStatusChanged();
-  }
 }
 
 void EffectsManager::setBottomLight(bool on) {
@@ -636,8 +623,8 @@ void EffectsManager::setBottomLight(bool on) {
     if (cancelSunsetPanelSilent(i)) sunsetEnded = true;
   }
 
-  if (bottomInSunMode && !on) {
-    turnPanelsOffQuick(sequence, count);
+  if (bottomInSunMode) {
+    setPanelsSimultaneous(sequence, count, on);
     if (_observer != nullptr) {
       if (sunriseEnded) _observer->onSunriseStateChanged();
       if (sunsetEnded) _observer->onSunsetStateChanged();
@@ -647,15 +634,7 @@ void EffectsManager::setBottomLight(bool on) {
     return;
   }
 
-  if (_observer != nullptr) {
-    if (sunriseEnded) _observer->onSunriseStateChanged();
-    if (sunsetEnded) _observer->onSunsetStateChanged();
-  }
-
   scheduleCascade(sequence, count, on);
-  if ((sunriseEnded || sunsetEnded) && _observer != nullptr) {
-    _observer->onStatusChanged();
-  }
 }
 
 void EffectsManager::scheduleCascade(const uint8_t* sequence, uint8_t count,

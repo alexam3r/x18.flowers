@@ -124,7 +124,8 @@ class EffectsManager {
   bool cancelSunsetPanelSilent(uint8_t panelIndex);
   bool anySunsetPanelActive() const;
 
-  void turnPanelsOffQuick(const uint8_t* indices, uint8_t count);
+  void setPanelsSimultaneous(const uint8_t* indices, uint8_t count,
+                             bool turnOn);
 
   bool startBreathingWaveInternal(bool requireAllOn);
   void stepBreathingWave();

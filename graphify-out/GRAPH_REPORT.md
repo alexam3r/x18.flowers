@@ -1,17 +1,17 @@
 # Graph Report - flowers  (2026-12-12)
 
 ## Corpus Check
-- 24 files · ~30,248 words
+- 24 files · ~30,387 words
 - Verdict: corpus is large enough that graph structure adds value.
 - Unclassified: 2 file(s) not represented in the graph (top: (none) 1, .ini 1)
 
 ## Summary
-- 764 nodes · 1370 edges · 40 communities (38 shown, 2 thin omitted)
+- 764 nodes · 1370 edges · 36 communities (35 shown, 1 thin omitted)
 - Extraction: 91% EXTRACTED · 9% INFERRED · 0% AMBIGUOUS · INFERRED: 118 edges (avg confidence: 0.88)
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `323a16af`
+- Built from commit: `dcd5f79a`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
@@ -19,7 +19,7 @@
 - Config
 - docs/main.cpp
 - FlowersNetworkManager
-- Config.h
+- EffectsManager::updateBreathingWave
 - convert_json.js
 - test_effects.cpp
 - NetworkManager.cpp
@@ -37,7 +37,6 @@
 - FlowersNetworkManager::publishAllStates
 - FlowersNetworkManager::update
 - number
-- FlowersNetworkManager::publishStatus
 - light
 - .publishStatus
 - startWave
@@ -45,9 +44,7 @@
 - sensor
 - switch
 - device
-- src/main.cpp
 - select
-- Cie1931.h
 - CandleEffect
 - GlitchManager
 - BreathingWave
@@ -83,7 +80,7 @@
 ## Import Cycles
 - None detected.
 
-## Communities (40 total, 2 thin omitted)
+## Communities (36 total, 1 thin omitted)
 
 ### Community 0 - "Config"
 Cohesion: 0.05
@@ -97,17 +94,17 @@ Nodes (46): checkConnectionWatchdog(), LedPanel, _breathMode, _breathPhaseDown, 
 Cohesion: 0.06
 Nodes (27): FlowersNetworkManager, _brightnessDirty, _brightnessDirtyMs, _brightnessSaveRetries, _brokerIp, _effects, _firstRunStatus, _globalBrightnessPercent (+19 more)
 
-### Community 3 - "Config.h"
-Cohesion: 0.18
-Nodes (3): IEffectsObserver, LedPanel, LedPanel
+### Community 3 - "EffectsManager::updateBreathingWave"
+Cohesion: 0.25
+Nodes (4): EffectsManager::cancelTransientEffects(), EffectsManager::stepBreathingWave(), EffectsManager::stopBreathingWave(), EffectsManager::updateBreathingWave()
 
 ### Community 4 - "convert_json.js"
 Cohesion: 0.05
 Nodes (38): README, Железо и безопасность, Коммиты, Контекст для продолжения, Порядок работы, Правила работы над проектом, Проверки перед коммитом, x18.flowers — инструкции для Claude Code (+30 more)
 
 ### Community 5 - "test_effects.cpp"
-Cohesion: 0.25
-Nodes (11): setUp(), test_breathing_wave_depth_jitter_and_floor_clamp(), test_candle_and_glitch_exact_pwm_restore(), test_continuous_fade_exact_durations(), test_group_anti_echo_preserves_active_effect(), test_parallel_cascades_do_not_overwrite_each_other(), test_sunrise_partial_group_and_manual_brightness_override(), test_sunrise_ramps_to_nvs_setpoints_without_overwriting() (+3 more)
+Cohesion: 0.06
+Nodes (25): clampPercent(), dutyToPercent(), percentToDuty(), percentToLuminance(), IEffectsObserver, LedPanel, LedPanel, Блок 2 — CIE1931 и LedPanel (+17 more)
 
 ### Community 6 - "NetworkManager.cpp"
 Cohesion: 0.08
@@ -123,23 +120,23 @@ Nodes (13): 12. Журнал изменений, Home Assistant — сущнос
 
 ### Community 9 - "EffectsManager"
 Cohesion: 0.05
-Nodes (25): EffectsManager, _autoEffectIntervalMs, _autoEffectLastMs, _breathing, _candle, _glitchIntervalMs, _glitchLastMs, _observer (+17 more)
+Nodes (22): EffectsManager, _autoEffectIntervalMs, _autoEffectLastMs, _breathing, _candle, _glitchIntervalMs, _glitchLastMs, _observer (+14 more)
 
 ### Community 10 - "LedPanel"
 Cohesion: 0.07
 Nodes (26): LedPanel, _breathDurationSec, _breathing, _breathPhaseDown, _fadeDurationMs, _fadeStartMs, _fadeStartPercent, _fadeTargetPercent (+18 more)
 
 ### Community 11 - ".onEffectStateChanged"
-Cohesion: 0.14
-Nodes (13): EffectsManager::begin(), EffectsManager::cancelBreathingWave(), EffectsManager::cancelGlitch(), EffectsManager::finishBreathingWave(), EffectsManager::finishCandleEffect(), EffectsManager::startBreathingWave(), EffectsManager::startBreathingWaveInternal(), EffectsManager::startCandleEffect() (+5 more)
+Cohesion: 0.13
+Nodes (13): IEffectsObserver, EffectsManager::begin(), EffectsManager::cancelBreathingWave(), EffectsManager::cancelGlitch(), EffectsManager::finishBreathingWave(), EffectsManager::finishCandleEffect(), EffectsManager::startBreathingWave(), EffectsManager::startBreathingWaveInternal() (+5 more)
 
 ### Community 12 - ".onStatusChanged"
-Cohesion: 0.18
-Nodes (17): IEffectsObserver, EffectsManager::finishSunrise(), EffectsManager::finishSunset(), EffectsManager::onManualOverride(), EffectsManager::onManualOverrideForPanel(), EffectsManager::scheduleCascade(), EffectsManager::setBottomLight(), EffectsManager::setFullLight() (+9 more)
+Cohesion: 0.23
+Nodes (13): EffectsManager::finishSunrise(), EffectsManager::finishSunset(), EffectsManager::onManualOverride(), EffectsManager::onManualOverrideForPanel(), EffectsManager::setBottomLight(), EffectsManager::setFullLight(), EffectsManager::setTopLight(), EffectsManager::startSunrise() (+5 more)
 
 ### Community 13 - "EffectsManager.cpp"
-Cohesion: 0.11
-Nodes (18): EffectsManager::anyCascadeActive(), EffectsManager::anySunrisePanelActive(), EffectsManager::anySunsetPanelActive(), EffectsManager::cancelAllCascades(), EffectsManager::cancelSunriseSilent(), EffectsManager::cancelSunsetSilent(), EffectsManager::cancelTransientEffects(), EffectsManager::groupMatchesTarget() (+10 more)
+Cohesion: 0.10
+Nodes (21): EffectsManager::anyCascadeActive(), EffectsManager::anyPanelUnderOverrideableMode(), EffectsManager::anySunrisePanelActive(), EffectsManager::anySunsetPanelActive(), EffectsManager::cancelAllCascades(), EffectsManager::cancelSunrisePanelSilent(), EffectsManager::cancelSunriseSilent(), EffectsManager::cancelSunsetPanelSilent() (+13 more)
 
 ### Community 14 - "6. Сеть и MQTT"
 Cohesion: 0.20
@@ -154,40 +151,36 @@ Cohesion: 0.18
 Nodes (16): advanceMillis(), HostHalState, clockMs, forcedRandom, pinDuty, pwmWriteCount, rngState, hostPinDuty() (+8 more)
 
 ### Community 17 - "EffectKind"
-Cohesion: 0.18
-Nodes (9): EffectKind, Breathing, Candle, Glitch, None, effectKindName(), EffectsManager::activeEffect(), parseEffectKind() (+1 more)
+Cohesion: 0.10
+Nodes (13): EffectKind, Breathing, Candle, Glitch, None, resetReasonName(), effectKindName(), EffectsManager::activeEffect() (+5 more)
 
 ### Community 18 - "FlowersNetworkManager::publishAllStates"
-Cohesion: 0.18
-Nodes (3): LedPanel, Блок 6 — «Дыхание», Glitch и финализация, FlowersNetworkManager::publishAllStates()
+Cohesion: 0.20
+Nodes (3): Блок 6 — «Дыхание», Glitch и финализация, FlowersNetworkManager::handleGlobalBrightness(), FlowersNetworkManager::publishAllStates()
 
 ### Community 19 - "FlowersNetworkManager::update"
-Cohesion: 0.14
+Cohesion: 0.12
 Nodes (5): FlowersNetworkManager::begin(), FlowersNetworkManager::connectWifi(), FlowersNetworkManager::maybeReconnectWifi(), FlowersNetworkManager::tryConnectMqtt(), FlowersNetworkManager::update()
 
 ### Community 20 - "number"
 Cohesion: 0.12
 Nodes (16): number, availability_topic, command_topic, entity_category, icon, max, min, mode (+8 more)
 
-### Community 21 - "FlowersNetworkManager::publishStatus"
-Cohesion: 0.20
-Nodes (4): resetReasonName(), FlowersNetworkManager::publishStatus(), FlowersNetworkManager::publishSunriseState(), FlowersNetworkManager::publishSunsetState()
-
 ### Community 22 - "light"
 Cohesion: 0.14
 Nodes (14): availability_topic, brightness_command_topic, brightness_scale, brightness_state_topic, command_topic, icon, name, payload_available (+6 more)
 
 ### Community 23 - ".publishStatus"
-Cohesion: 0.19
-Nodes (8): FlowersNetworkManager::handleBreathingToggle(), FlowersNetworkManager::handleGlitchToggle(), FlowersNetworkManager::handleGlobalBrightness(), FlowersNetworkManager::handleSunriseMinutes(), FlowersNetworkManager::handleSunsetMinutes(), FlowersNetworkManager::handleWaveMin(), parseLong(), parseOnOff()
+Cohesion: 0.29
+Nodes (7): FlowersNetworkManager::handleBreathingToggle(), FlowersNetworkManager::handleGlitchToggle(), FlowersNetworkManager::handleSunriseMinutes(), FlowersNetworkManager::handleSunsetMinutes(), FlowersNetworkManager::handleWaveMin(), parseLong(), parseOnOff()
 
 ### Community 24 - "startWave"
 Cohesion: 0.19
 Nodes (14): 10. Известные ограничения и возможные улучшения, 11. Правила работы, 12. Готовый промт для нового агента, 1. Что это за проект, 2. Быстрый старт в новой среде, 3. Что лежит в GitHub, 4. Архитектура, 6. Поведение эффектов (+6 more)
 
 ### Community 25 - "FlowersNetworkManager::handlePanelBrightness"
-Cohesion: 0.33
-Nodes (4): FlowersNetworkManager::handlePanelBrightness(), FlowersNetworkManager::handlePanelPower(), FlowersNetworkManager::publishPanelBrightness(), FlowersNetworkManager::publishPanelState()
+Cohesion: 0.25
+Nodes (5): LedPanel, FlowersNetworkManager::handlePanelBrightness(), FlowersNetworkManager::handlePanelPower(), FlowersNetworkManager::publishPanelBrightness(), FlowersNetworkManager::publishPanelState()
 
 ### Community 27 - "sensor"
 Cohesion: 0.15
@@ -201,17 +194,9 @@ Nodes (12): switch, availability_topic, command_topic, entity_category, icon, na
 Cohesion: 0.56
 Nodes (10): identifiers, manufacturer, model, name, suggested_area, device, device, device (+2 more)
 
-### Community 30 - "src/main.cpp"
-Cohesion: 0.36
-Nodes (6): initPanels(), initTaskWatchdog(), printBootInfo(), printCieCheck(), restorePanelBrightness(), setup()
-
 ### Community 31 - "select"
 Cohesion: 0.18
 Nodes (11): mqtt, select, availability_topic, command_topic, icon, name, options, payload_available (+3 more)
-
-### Community 32 - "Cie1931.h"
-Cohesion: 0.48
-Nodes (5): clampPercent(), dutyToPercent(), percentToDuty(), percentToLuminance(), Блок 2 — CIE1931 и LedPanel
 
 ### Community 33 - "CandleEffect"
 Cohesion: 0.29
@@ -238,22 +223,22 @@ Cohesion: 0.50
 Nodes (4): PendingPanelAction, active, executeAtMs, turnOn
 
 ## Knowledge Gaps
-- **128 isolated node(s):** `panelStateCount`, `groupCount`, `sunriseCount`, `sunsetCount`, `startWaveCount` (+123 more)
+- **128 isolated node(s):** `fadeTimeSec`, `waveIntervalSec`, `waveMinPercent`, `sunriseMinutes`, `sunsetMinutes` (+123 more)
   These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 356 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
-- **2 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
+- **1 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
 
 ## Suggested Questions
 _Questions this graph is uniquely positioned to answer:_
 
-- **Why does `EffectsManager` connect `EffectsManager` to `CandleEffect`, `FlowersNetworkManager`, `Config.h`, `BreathingWave`, `NetworkManager.cpp`, `Glitch`, `.onEffectStateChanged`, `.onStatusChanged`, `EffectsManager.cpp`, `6. Сеть и MQTT`, `PendingPanelAction`, `EffectKind`, `FlowersNetworkManager::publishStatus`, `.publishStatus`, `FlowersNetworkManager::handlePanelBrightness`?**
+- **Why does `EffectsManager` connect `EffectsManager` to `CandleEffect`, `FlowersNetworkManager`, `EffectsManager::updateBreathingWave`, `test_effects.cpp`, `NetworkManager.cpp`, `BreathingWave`, `Glitch`, `.onEffectStateChanged`, `.onStatusChanged`, `EffectsManager.cpp`, `6. Сеть и MQTT`, `PendingPanelAction`, `EffectKind`, `FlowersNetworkManager::publishAllStates`, `FlowersNetworkManager::handlePanelBrightness`?**
   _High betweenness centrality (0.281) - this node is a cross-community bridge._
 - **Are the 4 inferred relationships involving `EffectsManager` (e.g. with `FlowersNetworkManager::handleGlobalBrightness()` and `FlowersNetworkManager::handleMessage()`) actually correct?**
   _`EffectsManager` has 4 INFERRED edges - model-reasoned connections that need verification._
-- **What connects `panelStateCount`, `groupCount`, `sunriseCount` to the rest of the system?**
+- **What connects `fadeTimeSec`, `waveIntervalSec`, `waveMinPercent` to the rest of the system?**
   _128 weakly-connected nodes found - possible documentation gaps or missing edges._
 - **Should `Config` be split into smaller, more focused modules?**
   _Cohesion score 0.05263157894736842 - nodes in this community are weakly interconnected._
-- **Why does `FlowersNetworkManager` connect `FlowersNetworkManager` to `Config`, `Config.h`, `NetworkManager.cpp`, `x18.flowers — умный свет для цветочного стеллажа`, `12. Журнал изменений`, `.publishSunriseState`, `5.2. Остальные топики`, `EffectKind`, `FlowersNetworkManager::publishAllStates`, `FlowersNetworkManager::update`, `FlowersNetworkManager::publishStatus`, `.publishStatus`, `startWave`, `FlowersNetworkManager::handlePanelBrightness`?**
+- **Why does `FlowersNetworkManager` connect `FlowersNetworkManager` to `Config`, `test_effects.cpp`, `NetworkManager.cpp`, `x18.flowers — умный свет для цветочного стеллажа`, `12. Журнал изменений`, `.publishSunriseState`, `5.2. Остальные топики`, `EffectKind`, `FlowersNetworkManager::publishAllStates`, `FlowersNetworkManager::update`, `.publishStatus`, `startWave`, `FlowersNetworkManager::handlePanelBrightness`?**
   _High betweenness centrality (0.229) - this node is a cross-community bridge._
 - **Are the 3 inferred relationships involving `FlowersNetworkManager` (e.g. with `4. Архитектура` and `4.1. Ответственность модулей`) actually correct?**
   _`FlowersNetworkManager` has 3 INFERRED edges - model-reasoned connections that need verification._
