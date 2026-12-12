@@ -1,6 +1,5 @@
 #include "NetworkManager.h"
 
-#include <ArduinoJson.h>
 #include <ArduinoOTA.h>
 #include <WiFi.h>
 #include <esp_task_wdt.h>
@@ -23,8 +22,21 @@ constexpr uint32_t kMqttTcpTimeoutMs = 250;
 constexpr uint16_t kMqttSocketTimeoutSec = 1;
 constexpr uint16_t kMqttBufferSize = 768;
 
-constexpr uint32_t kWifiReconnectIntervalMs = 10000;
-constexpr uint32_t kWifiHardResetAfterMs = 60000;
+// Wi-Fi recovery ladder (no MCU reboot, lights stay ON uninterrupted):
+//   0..60 s: soft WiFi.reconnect() with backoff 15 s -> 30 s
+//   1..5 min: WiFi.disconnect(false) + WiFi.begin() with backoff 30 s -> 60 s
+//   every 5 min: full WIFI_OFF -> WIFI_STA radio stack reset
+constexpr uint32_t kWifiMinRetryMs = 15000;
+constexpr uint32_t kWifiMaxRetryMs = 60000;
+constexpr uint32_t kWifiHardReconnectAfterMs = 60000;
+
+// Heap health guard (last-resort protection against SDK/lwIP memory leaks):
+constexpr uint32_t kHeapCheckIntervalMs = 10000;
+constexpr uint32_t kHeapWarnBytes = 24576;       // 24 KB -> soft Wi-Fi reset
+constexpr uint32_t kHeapWarnMaxBlock = 10240;    // 10 KB contiguous
+constexpr uint32_t kHeapCriticalBytes = 16384;   // 16 KB -> reboot if persists
+constexpr uint32_t kHeapCriticalMaxBlock = 6144; // 6 KB contiguous
+constexpr uint32_t kHeapCriticalPersistMs = 60000;
 
 // Brightness is a rare user action; 2 s coalesces slider drags without leaving
 // a long window where a power cut loses the last change.
@@ -102,21 +114,25 @@ bool FlowersNetworkManager::begin(LedPanel* panels, uint8_t panelCount) {
   });
 
   const uint32_t now = millis();
-  _lastWifiOkMs = now;
   _lastTelemetryMs = now;
+  _lastHeapCheckMs = now;
+  _lowHeapSinceMs = 0;
   _lastWifiReconnectMs = now;
+  _wifiRetryIntervalMs = kWifiMinRetryMs;
+  _lastRadioResetMs = now;
   _lastMqttAttemptMs = now - kMqttMinRetryMs;
   _mqttRetryIntervalMs = kMqttMinRetryMs;
+  _retainedCleared = false;
   _pendingBrightness = config.panelBrightness();
 
   const bool wifi = connectWifi();
-  _lastWifiOkMs = millis();
   _wifiConnected = wifi;
   if (wifi) {
     resolveBroker();
     initOta();
   } else {
     _wifiLostMs = millis();
+    _lastRadioResetMs = _wifiLostMs;
     Serial.println("NET: Wi-Fi is not connected at boot, will retry");
   }
   return wifi;
@@ -126,23 +142,24 @@ void FlowersNetworkManager::update() {
   // Also runs while Wi-Fi/MQTT is down: a user command must reach NVS after
   // the debounce window even if the broker disappears immediately afterwards.
   flushBrightnessSave();
+  checkHeapHealth();
 
   if (WiFi.status() != WL_CONNECTED) {
     if (_wifiConnected) {
       _wifiConnected = false;
       _wifiLostMs = millis();
+      _lastWifiReconnectMs = _wifiLostMs;
+      _wifiRetryIntervalMs = kWifiMinRetryMs;
+      _lastRadioResetMs = _wifiLostMs;
       if (_mqtt.connected()) {
         _mqtt.disconnect();
       }
       _wifiClient.stop();
-      Serial.println("NET: Wi-Fi lost");
+      Serial.println("NET: Wi-Fi lost (lights keep running)");
     }
     maybeReconnectWifi();
-    checkWatchdog();
     return;
   }
-
-  _lastWifiOkMs = millis();
 
   if (!_wifiConnected) {
     _wifiConnected = true;
@@ -150,6 +167,7 @@ void FlowersNetworkManager::update() {
     Serial.println("NET: Wi-Fi connected");
     resolveBroker();
     initOta();
+    _wifiRetryIntervalMs = kWifiMinRetryMs;
     _mqttRetryIntervalMs = kMqttMinRetryMs;
     _lastMqttAttemptMs = millis() - _mqttRetryIntervalMs;
     _firstRunStatus = true;
@@ -178,8 +196,6 @@ void FlowersNetworkManager::update() {
       publishStatus();
     }
   }
-
-  checkWatchdog();
 }
 
 void FlowersNetworkManager::setGlobalBrightnessPercent(int percent) {
@@ -253,30 +269,80 @@ void FlowersNetworkManager::initOta() {
 
   ArduinoOTA.begin();
   _otaInitialized = true;
-  Serial.printf("OTA: ready on %s (%s)\n", cfg::kClientId,
-                WiFi.localIP().toString().c_str());
+  const IPAddress ip = WiFi.localIP();
+  Serial.printf("OTA: ready on %s (%u.%u.%u.%u)\n", cfg::kClientId,
+                static_cast<unsigned>(ip[0]), static_cast<unsigned>(ip[1]),
+                static_cast<unsigned>(ip[2]), static_cast<unsigned>(ip[3]));
 }
 
 void FlowersNetworkManager::resolveBroker() {
   _brokerIp = WiFi.gatewayIP();
   _mqtt.setServer(_brokerIp, cfg::kMqttPort);
-  Serial.printf("NET: MQTT broker (gateway) %s:%u, client id=%s\n",
-                _brokerIp.toString().c_str(),
+  Serial.printf("NET: MQTT broker (gateway) %u.%u.%u.%u:%u, client id=%s\n",
+                static_cast<unsigned>(_brokerIp[0]),
+                static_cast<unsigned>(_brokerIp[1]),
+                static_cast<unsigned>(_brokerIp[2]),
+                static_cast<unsigned>(_brokerIp[3]),
                 static_cast<unsigned>(cfg::kMqttPort), cfg::kClientId);
+}
+
+void FlowersNetworkManager::resetWifiStack() {
+  Serial.println("NET: resetting Wi-Fi radio stack (no MCU reboot)");
+  if (_mqtt.connected()) {
+    _mqtt.disconnect();
+  }
+  _wifiClient.stop();
+  if (_otaInitialized) {
+    ArduinoOTA.end();
+    _otaInitialized = false;
+  }
+  _wifiConnected = false;
+
+  WiFi.disconnect(false, false);
+  WiFi.mode(WIFI_OFF);
+  esp_task_wdt_reset();
+  delay(100);
+
+  WiFi.mode(WIFI_STA);
+  WiFi.setAutoReconnect(true);
+  WiFi.begin(WIFI_SSID, WIFI_PASS);
+  applyWifiRadioSettings();
+
+  const uint32_t now = millis();
+  _lastRadioResetMs = now;
+  _lastWifiReconnectMs = now;
 }
 
 void FlowersNetworkManager::maybeReconnectWifi() {
   const uint32_t now = millis();
-  if (now - _lastWifiReconnectMs < kWifiReconnectIntervalMs) return;
+
+  // Every 5 minutes offline: full radio stack reset (keeps LEDs lit, no reboot).
+  if (now - _lastRadioResetMs >= cfg::kWifiRadioResetMs) {
+    resetWifiStack();
+    return;
+  }
+
+  if (now - _lastWifiReconnectMs < _wifiRetryIntervalMs) return;
   _lastWifiReconnectMs = now;
 
-  if (now - _wifiLostMs >= kWifiHardResetAfterMs) {
-    Serial.println("NET: Wi-Fi full reconnect (disconnect + begin)");
-    WiFi.disconnect(false);
+  // Exponential backoff (15 s -> 30 s -> 60 s) so we never interrupt an
+  // in-progress 4-way handshake or DHCP lease negotiation.
+  _wifiRetryIntervalMs = (_wifiRetryIntervalMs < kWifiMaxRetryMs)
+                             ? (_wifiRetryIntervalMs * 2u)
+                             : kWifiMaxRetryMs;
+  if (_wifiRetryIntervalMs > kWifiMaxRetryMs) {
+    _wifiRetryIntervalMs = kWifiMaxRetryMs;
+  }
+
+  if (now - _wifiLostMs >= kWifiHardReconnectAfterMs) {
+    Serial.printf("NET: Wi-Fi full reconnect (next retry in %lu s)\n",
+                  static_cast<unsigned long>(_wifiRetryIntervalMs / 1000UL));
+    WiFi.disconnect(false, false);
     WiFi.begin(WIFI_SSID, WIFI_PASS);
     applyWifiRadioSettings();
   } else {
-    Serial.println("NET: Wi-Fi reconnect attempt");
+    Serial.printf("NET: Wi-Fi reconnect attempt (next retry in %lu s)\n",
+                  static_cast<unsigned long>(_wifiRetryIntervalMs / 1000UL));
     WiFi.reconnect();
   }
 }
@@ -286,19 +352,21 @@ void FlowersNetworkManager::tryConnectMqtt() {
   if (now - _lastMqttAttemptMs < _mqttRetryIntervalMs) return;
   _lastMqttAttemptMs = now;
 
-  // Guard against transient 0.0.0.0 gateway right after DHCP association.
-  if (_brokerIp == IPAddress(0, 0, 0, 0)) {
+  // Always pick up gateway changes (or recover from transient 0.0.0.0).
+  const IPAddress gw = WiFi.gatewayIP();
+  if (gw == IPAddress(0, 0, 0, 0)) {
+    Serial.println("NET: gateway IP is 0.0.0.0, delaying MQTT connect");
+    return;
+  }
+  if (gw != _brokerIp) {
     resolveBroker();
-    if (_brokerIp == IPAddress(0, 0, 0, 0)) {
-      Serial.println("NET: gateway IP is 0.0.0.0, delaying MQTT connect");
-      return;
-    }
   }
 
-  // Short-timeout TCP pre-connect avoids blocking loop() for seconds when the
-  // broker is unreachable; PubSubClient::connect() reuses the open socket.
+  // Short-timeout TCP pre-connect avoids blocking loop() when broker is down;
+  // PubSubClient::connect() reuses the already-open socket.
   if (!_wifiClient.connected()) {
     if (!_wifiClient.connect(_brokerIp, cfg::kMqttPort, kMqttTcpTimeoutMs)) {
+      _wifiClient.stop();
       Serial.printf("NET: MQTT TCP connect timed out, retry in %lu s\n",
                     static_cast<unsigned long>(_mqttRetryIntervalMs / 1000UL));
       _mqttRetryIntervalMs = (_mqttRetryIntervalMs < kMqttMaxRetryMs)
@@ -328,13 +396,15 @@ void FlowersNetworkManager::tryConnectMqtt() {
 
   _mqttRetryIntervalMs = kMqttMinRetryMs;
   Serial.println("NET: MQTT connected");
+  esp_task_wdt_reset();
 
   // Publish LWT availability as online (retained).
   _mqtt.publish(cfg::kTopicAvailability, "online", true);
 
-  // Clear any stale retained commands before subscribing so the broker cannot
-  // replay old commands on reconnect.
-  clearRetainedCommands();
+  // Clear stale retained commands once per boot before subscribing.
+  if (!_retainedCleared) {
+    clearRetainedCommands();
+  }
   subscribeCommandTopics();
 
   _firstRunStatus = true;
@@ -366,6 +436,11 @@ const char* const kSimpleCommandTopics[] = {
 void FlowersNetworkManager::clearRetainedCommands() {
   uint8_t failed = 0;
   for (const char* topic : kSimpleCommandTopics) {
+    if (!_mqtt.connected()) {
+      ++failed;
+      break;
+    }
+    esp_task_wdt_reset();
     if (!_mqtt.publish(topic, "", true)) {
       ++failed;
     }
@@ -373,12 +448,21 @@ void FlowersNetworkManager::clearRetainedCommands() {
 
   char topicBuf[64];
   for (uint8_t i = 0; i < _panelCount; ++i) {
+    if (!_mqtt.connected()) {
+      ++failed;
+      break;
+    }
+    esp_task_wdt_reset();
     std::snprintf(topicBuf, sizeof(topicBuf), "%s%u", cfg::kTopicPanelPrefix,
                   static_cast<unsigned>(i + 1));
     if (!_mqtt.publish(topicBuf, "", true)) {
       ++failed;
     }
 
+    if (!_mqtt.connected()) {
+      ++failed;
+      break;
+    }
     std::snprintf(topicBuf, sizeof(topicBuf), "%s%u%s", cfg::kTopicPanelPrefix,
                   static_cast<unsigned>(i + 1),
                   cfg::kTopicPanelBrightnessSuffix);
@@ -391,6 +475,7 @@ void FlowersNetworkManager::clearRetainedCommands() {
     Serial.printf("NET: retained command cleanup: %u publish(es) failed\n",
                   static_cast<unsigned>(failed));
   } else {
+    _retainedCleared = true;
     Serial.println("NET: retained command topics cleared");
   }
 }
@@ -400,6 +485,11 @@ void FlowersNetworkManager::subscribeCommandTopics() {
   // of our own 10-second status JSON and all *_state publications.
   uint8_t failed = 0;
   for (const char* topic : kSimpleCommandTopics) {
+    if (!_mqtt.connected()) {
+      ++failed;
+      break;
+    }
+    esp_task_wdt_reset();
     if (!_mqtt.subscribe(topic)) {
       ++failed;
     }
@@ -407,12 +497,21 @@ void FlowersNetworkManager::subscribeCommandTopics() {
 
   char topicBuf[64];
   for (uint8_t i = 0; i < _panelCount; ++i) {
+    if (!_mqtt.connected()) {
+      ++failed;
+      break;
+    }
+    esp_task_wdt_reset();
     std::snprintf(topicBuf, sizeof(topicBuf), "%s%u", cfg::kTopicPanelPrefix,
                   static_cast<unsigned>(i + 1));
     if (!_mqtt.subscribe(topicBuf)) {
       ++failed;
     }
 
+    if (!_mqtt.connected()) {
+      ++failed;
+      break;
+    }
     std::snprintf(topicBuf, sizeof(topicBuf), "%s%u%s", cfg::kTopicPanelPrefix,
                   static_cast<unsigned>(i + 1),
                   cfg::kTopicPanelBrightnessSuffix);
@@ -485,20 +584,41 @@ void FlowersNetworkManager::flushBrightnessSave(bool force) {
       static_cast<unsigned>(_pendingBrightness.globalPercent));
 }
 
-void FlowersNetworkManager::checkWatchdog() {
-  // Smart watchdog: reboot only when Wi-Fi itself has been down continuously
-  // for 5 minutes. If Wi-Fi is healthy and only the MQTT broker is down, keep
-  // reconnecting without rebooting so the plant lighting is not shut off.
-  if (WiFi.status() == WL_CONNECTED) {
-    return;
+void FlowersNetworkManager::checkHeapHealth() {
+  const uint32_t now = millis();
+  if (now - _lastHeapCheckMs < kHeapCheckIntervalMs) return;
+  _lastHeapCheckMs = now;
+
+  const uint32_t freeHeap = ESP.getFreeHeap();
+  const uint32_t maxAlloc = ESP.getMaxAllocHeap();
+
+  if (freeHeap < kHeapWarnBytes || maxAlloc < kHeapWarnMaxBlock) {
+    // First try reclaiming lwIP/mDNS/OTA buffers by resetting Wi-Fi without
+    // rebooting the MCU (lights stay ON).
+    if (now - _lastRadioResetMs >= cfg::kWifiRadioResetMs) {
+      Serial.printf(
+          "MEM: low heap (free=%lu, maxBlock=%lu), resetting Wi-Fi stack\n",
+          static_cast<unsigned long>(freeHeap),
+          static_cast<unsigned long>(maxAlloc));
+      resetWifiStack();
+    }
   }
 
-  if (millis() - _lastWifiOkMs > cfg::kWifiWatchdogMs) {
-    Serial.printf("NET: Wi-Fi watchdog timeout (%lu s offline), restarting\n",
-                  static_cast<unsigned long>(cfg::kWifiWatchdogMs / 1000UL));
-    flushBrightnessSave(true);
-    delay(500);
-    ESP.restart();
+  if (freeHeap < kHeapCriticalBytes || maxAlloc < kHeapCriticalMaxBlock) {
+    if (_lowHeapSinceMs == 0) {
+      _lowHeapSinceMs = now;
+      Serial.printf("MEM: CRITICAL low heap (free=%lu, maxBlock=%lu)\n",
+                    static_cast<unsigned long>(freeHeap),
+                    static_cast<unsigned long>(maxAlloc));
+    } else if (now - _lowHeapSinceMs >= kHeapCriticalPersistMs) {
+      Serial.println(
+          "MEM: critical heap exhaustion persisted 60 s, last-resort restart");
+      flushBrightnessSave(true);
+      delay(200);
+      ESP.restart();
+    }
+  } else {
+    _lowHeapSinceMs = 0;
   }
 }
 
@@ -557,48 +677,62 @@ void FlowersNetworkManager::publishStatus() {
   const bool sunset = (_effects != nullptr) && _effects->sunsetActive();
   const char* effectName =
       (_effects != nullptr) ? _effects->activeEffectName() : "none";
+  const unsigned long long uptimeSec =
+      static_cast<unsigned long long>(esp_timer_get_time() / 1000000ULL);
 
-  JsonDocument doc;
+  // Zero-allocation serialization directly into off-stack member buffer
+  // eliminates all heap churn in loop() over multi-month uptime.
+  int pos = std::snprintf(
+      _statusBuf, sizeof(_statusBuf),
+      "{\"system\":{\"free_ram\":%lu,\"min_free_ram\":%lu,"
+      "\"max_alloc_ram\":%lu,\"uptime\":%llu,\"reset_reason\":\"%s\","
+      "\"rssi\":%d,\"sunrise_mode\":\"%s\",\"sunset_mode\":\"%s\","
+      "\"effect\":\"%s\"},\"config\":{\"fade_s\":%.2f,\"int_s\":%.2f,"
+      "\"wave_min\":%u,\"sunrise_min\":%u,\"sunset_min\":%u,"
+      "\"auto_effects\":\"%s\",\"glitch\":\"%s\"},\"brightness\":%d,"
+      "\"panels\":{",
+      static_cast<unsigned long>(ESP.getFreeHeap()),
+      static_cast<unsigned long>(ESP.getMinFreeHeap()),
+      static_cast<unsigned long>(ESP.getMaxAllocHeap()), uptimeSec,
+      resetReasonName(esp_reset_reason()), static_cast<int>(WiFi.RSSI()),
+      sunrise ? "ACTIVE" : "OFF", sunset ? "ACTIVE" : "OFF", effectName,
+      static_cast<double>(config.fadeTimeSec()),
+      static_cast<double>(config.waveIntervalSec()),
+      static_cast<unsigned>(config.waveMinPercent()),
+      static_cast<unsigned>(config.sunriseMinutes()),
+      static_cast<unsigned>(config.sunsetMinutes()),
+      config.breathingEnabled() ? "ON" : "OFF",
+      config.glitchEnabled() ? "ON" : "OFF", _globalBrightnessPercent);
 
-  JsonObject system = doc["system"].to<JsonObject>();
-  system["free_ram"] = ESP.getFreeHeap();
-  // 64-bit monotonic microsecond timer never wraps at 49.7 days.
-  system["uptime"] = static_cast<uint64_t>(esp_timer_get_time() / 1000000ULL);
-  system["reset_reason"] = resetReasonName(esp_reset_reason());
-  system["rssi"] = WiFi.RSSI();
-  system["sunrise_mode"] = sunrise ? "ACTIVE" : "OFF";
-  system["sunset_mode"] = sunset ? "ACTIVE" : "OFF";
-  system["effect"] = effectName;
-
-  JsonObject configBlock = doc["config"].to<JsonObject>();
-  configBlock["fade_s"] = config.fadeTimeSec();
-  configBlock["int_s"] = config.waveIntervalSec();
-  configBlock["wave_min"] = config.waveMinPercent();
-  configBlock["sunrise_min"] = config.sunriseMinutes();
-  configBlock["sunset_min"] = config.sunsetMinutes();
-  configBlock["auto_effects"] = config.breathingEnabled() ? "ON" : "OFF";
-  configBlock["glitch"] = config.glitchEnabled() ? "ON" : "OFF";
-
-  doc["brightness"] = _globalBrightnessPercent;
-
-  JsonObject panelsBlock = doc["panels"].to<JsonObject>();
-  for (uint8_t i = 0; i < _panelCount; ++i) {
-    char key[3] = {'p', static_cast<char>('1' + i), '\0'};
-    JsonObject panelBlock = panelsBlock[key].to<JsonObject>();
-    panelBlock["state"] = _panels[i].isOn() ? "ON" : "OFF";
-    panelBlock["brightness"] =
-        static_cast<int>(std::lroundf(_panels[i].brightnessPercent()));
-  }
-
-  char payload[kMqttBufferSize];
-  const size_t len = serializeJson(doc, payload, sizeof(payload));
-  if (len == 0 || len >= sizeof(payload) - 1) {
+  if (pos < 0 || static_cast<size_t>(pos) >= sizeof(_statusBuf)) {
     Serial.println("NET: status JSON overflowed buffer");
     return;
   }
-  if (!_mqtt.publish(cfg::kTopicStatus, payload, false)) {
-    Serial.printf("NET: failed to publish status (%u bytes)\n",
-                  static_cast<unsigned>(len));
+
+  for (uint8_t i = 0; i < _panelCount; ++i) {
+    const int n = std::snprintf(
+        _statusBuf + pos, sizeof(_statusBuf) - static_cast<size_t>(pos),
+        "%s\"p%u\":{\"state\":\"%s\",\"brightness\":%d}",
+        (i == 0) ? "" : ",", static_cast<unsigned>(i + 1),
+        _panels[i].isOn() ? "ON" : "OFF",
+        static_cast<int>(std::lroundf(_panels[i].brightnessPercent())));
+    if (n < 0 || static_cast<size_t>(pos + n) >= sizeof(_statusBuf)) {
+      Serial.println("NET: status JSON overflowed buffer");
+      return;
+    }
+    pos += n;
+  }
+
+  const int tail = std::snprintf(
+      _statusBuf + pos, sizeof(_statusBuf) - static_cast<size_t>(pos), "}}");
+  if (tail < 0 || static_cast<size_t>(pos + tail) >= sizeof(_statusBuf)) {
+    Serial.println("NET: status JSON overflowed buffer");
+    return;
+  }
+  pos += tail;
+
+  if (!_mqtt.publish(cfg::kTopicStatus, _statusBuf, false)) {
+    Serial.printf("NET: failed to publish status (%d bytes)\n", pos);
   }
 }
 
@@ -606,9 +740,13 @@ void FlowersNetworkManager::publishAllStates() {
   if (!_mqtt.connected() || _panels == nullptr) return;
 
   for (uint8_t i = 0; i < _panelCount; ++i) {
+    if (!_mqtt.connected()) return;
+    esp_task_wdt_reset();
     publishPanelState(_panels[i]);
     publishPanelBrightness(_panels[i]);
   }
+  if (!_mqtt.connected()) return;
+  esp_task_wdt_reset();
   publishGlobalBrightness();
   publishSunriseState();
   publishSunsetState();

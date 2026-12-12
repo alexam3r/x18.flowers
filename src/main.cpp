@@ -87,6 +87,10 @@ void restorePanelBrightness() {
 
 void setup() {
   Serial.begin(115200);
+#if defined(ARDUINO_USB_CDC_ON_BOOT) && ARDUINO_USB_CDC_ON_BOOT
+  // Never block loop() if USB-CDC is attached to a host without a serial reader.
+  Serial.setTxTimeoutMs(0);
+#endif
   // Guarantees that the USB-CDC console is attached before the first log line.
   delay(cfg::kBootUsbDelayMs);
 

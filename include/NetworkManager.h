@@ -56,13 +56,14 @@ class FlowersNetworkManager : public IEffectsObserver {
   void initOta();
   void resolveBroker();
   void maybeReconnectWifi();
+  void resetWifiStack();
   void tryConnectMqtt();
   void clearRetainedCommands();
   void subscribeCommandTopics();
   void rememberPanelBrightness(uint8_t index, uint8_t percent);
   void rememberGlobalBrightness(uint8_t percent);
   void flushBrightnessSave(bool force = false);
-  void checkWatchdog();
+  void checkHeapHealth();
 
   void publishAllStates();
   void handleMessage(char* topic, uint8_t* payload, unsigned int length);
@@ -89,6 +90,7 @@ class FlowersNetworkManager : public IEffectsObserver {
   bool _wifiConnected = false;
   bool _mqttWasConnected = false;
   bool _otaInitialized = false;
+  bool _retainedCleared = false;
   bool _firstRunStatus = true;
 
   int _globalBrightnessPercent = cfg::kDefaultBrightnessPercent;
@@ -103,11 +105,17 @@ class FlowersNetworkManager : public IEffectsObserver {
   uint32_t _lastMqttAttemptMs = 0;
   uint32_t _mqttRetryIntervalMs = 5000;
   uint32_t _lastWifiReconnectMs = 0;
+  uint32_t _wifiRetryIntervalMs = 15000;
   uint32_t _wifiLostMs = 0;
+  uint32_t _lastRadioResetMs = 0;
   uint32_t _lastTelemetryMs = 0;
-  uint32_t _lastWifiOkMs = 0;
+  uint32_t _lastHeapCheckMs = 0;
+  uint32_t _lowHeapSinceMs = 0;
 
   bool _lastGroupFull = false;
   bool _lastGroupTop = false;
   bool _lastGroupBottom = false;
+
+  // Off-stack buffer for zero-allocation JSON telemetry serialization.
+  char _statusBuf[768] = {};
 };

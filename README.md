@@ -29,12 +29,16 @@ HA-пакет [`docs/flowers.yaml`](docs/flowers.yaml) валиден, инте�
   через HA/MQTT (`config/breathing`, `config/glitch`, `startWave OFF`); диапазоны
   `fadeTime` (`0.1..2.5` с) и `interval` (`0.1..2.0` с);
 - **Сеть, надёжность и OTA:** LWT `availability` (`online`/`offline`), точные
-  подписки только на командные топики (без `#` и без эха `status`), отказ от
-  `String` в горячем пути MQTT, быстрый 250 мс TCP-таймаут с exponential
-  backoff (убран 2-секундный фриз анимаций при недоступном брокере), умный
-  Wi-Fi-only watchdog + аппаратный Task Watchdog (30 с), 64-битный `uptime`,
-  полный набор `ResetReason` для ESP-IDF 5.x (`USB`, `PWR_GLITCH`, `CPU_LOCKUP`),
-  разметка Flash `min_spiffs.csv` + **ArduinoOTA**;
+  подписки только на командные топики (без `#` и без эха `status`), ноль
+  динамических аллокаций в `loop()` (`snprintf` в буфер `_statusBuf[768]` без
+  `ArduinoJson` и `String`), быстрый 250 мс TCP-таймаут с exponential backoff,
+  ступенчатое восстановление Wi-Fi без перезагрузки МК (вплоть до сброса
+  радиостека `WIFI_OFF → WIFI_STA` раз в 5 мин — свет растениям не гаснет),
+  самоконтроль кучи (`min_free_ram`, `max_alloc_ram`, ребут только при
+  критическом истощении `< 16 КБ` дольше 60 с), аппаратный TWDT (30 с),
+  неблокирующий USB-CDC (`Serial.setTxTimeoutMs(0)`), 64-битный `uptime`,
+  полный набор `ResetReason` для ESP-IDF 5.x, разметка `min_spiffs.csv` +
+  **ArduinoOTA**;
 - **Тесты и интеграции:** добавлен HAL (`PlatformHal`, `IEffectsObserver`) и
   host-тесты для `LedPanel` и `EffectsManager`; обновлены
   [`docs/flowers.yaml`](docs/flowers.yaml), [`docs/flowers.sql`](docs/flowers.sql)
@@ -90,7 +94,7 @@ README обновляется при каждом изменении проши�
 | Сбор телеметрии в MySQL через Node-RED (21 параметр) | ✅ `docs/flowers.sql`, `docs/convert_json.js` |
 | Групповые статусы `fullLight_state`, `topLight_state`, `bottomLight_state` | ✅ |
 | LWT `availability` (`online`/`offline`) + диагностические сенсоры HA | ✅ v2 |
-| Умный Wi-Fi watchdog (300 с) + аппаратный TWDT (30 с) + ArduinoOTA (`min_spiffs.csv`) | ✅ v2 |
+| Восстановление Wi-Fi/MQTT без ребута МК + самоконтроль кучи + TWDT (30 с) + ArduinoOTA (`min_spiffs.csv`) | ✅ v2 |
 | Точные MQTT-подписки без эха + защита от повторных команд | ✅ Обновлено (v2) |
 
 ---
@@ -973,6 +977,30 @@ MySQL/Node-RED, очистка retained-команд) проверена сбо�
 ---
 
 ## 12. Журнал изменений
+
+### v2.2 — стрессоустойчивость связи без перезагрузок и нулевые аллокации памяти
+
+- **Без лишних ребутов при обрыве Wi-Fi/MQTT:** убран `ESP.restart()` по
+  5-минутному таймауту Wi-Fi, который гасил стеллаж днём. Вместо него работает
+  ступенчатое восстановление: `WiFi.reconnect()` (`15 → 30 с`), затем
+  `disconnect + begin` (`30 → 60 с`), а раз в 5 минут — полный сброс радиостека
+  (`ArduinoOTA.end()` → `WIFI_OFF` → `WIFI_STA`), при котором ШИМ на всех
+  полках продолжает работать непрерывно.
+- **Защита MQTT-залпов от TWDT:** `clearRetainedCommands()` выполняется один
+  раз за загрузку; в циклах очистки, подписки и `publishAllStates()` добавлены
+  проверки `_mqtt.connected()` и `esp_task_wdt_reset()`; при таймауте TCP
+  сокет сразу закрывается через `_wifiClient.stop()`; перед каждым реконнектом
+  проверяется актуальность `WiFi.gatewayIP()`.
+- **Ноль аллокаций в куче в `loop()`:** `publishStatus()` переведён с
+  `ArduinoJson` на `std::snprintf` в статический буфер класса `_statusBuf[768]`
+  (минус 768 Б со стека, минус ~24 КБ Flash, 0 heap-фрагментации за месяцы
+  аптайма); убраны последние `IPAddress::toString()` и зависимость `ArduinoJson`.
+- **Самоконтроль памяти:** в `status.system` добавлены `min_free_ram` и
+  `max_alloc_ram`. При снижении кучи (`< 24 КБ` или непрерывный блок `< 10 КБ`)
+  выполняется мягкий сброс Wi-Fi без выключения света; `ESP.restart()` возможен
+  только как крайняя мера при `< 16 КБ` (или блок `< 6 КБ`) непрерывно 60 с.
+- **USB-CDC:** добавлен `Serial.setTxTimeoutMs(0)` — логирование не блокирует
+  `loop()` даже при подключённом USB без открытого монитора.
 
 ### v2.1 — отбор эффектов по итогам проверки на железе, глубина волны и диапазоны HA
 

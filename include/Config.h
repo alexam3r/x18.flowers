@@ -85,10 +85,8 @@ constexpr char kTopicPanelBrightnessStateSuffix[] = "/brightness_state";
 // --- Timings ---------------------------------------------------------------
 constexpr uint32_t kBootUsbDelayMs = 5000;
 constexpr uint32_t kTelemetryIntervalMs = 10000;
-// Last-resort recovery when Wi-Fi stays disconnected continuously for 5 min.
-// When Wi-Fi is alive and only MQTT is unreachable, the firmware keeps
-// reconnecting without rebooting so the plant lighting is not shut off.
-constexpr uint32_t kWifiWatchdogMs = 300000;
+// Full Wi-Fi radio reset cadence when offline (no MCU reboot, lights stay ON).
+constexpr uint32_t kWifiRadioResetMs = 300000;
 constexpr uint32_t kWifiConnectRetryMs = 500;
 constexpr uint8_t kWifiConnectRetries = 20;
 
