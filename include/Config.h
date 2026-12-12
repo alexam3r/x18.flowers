@@ -1,17 +1,19 @@
 #pragma once
 
+#include <cmath>
+#include <cstdint>
+
+#if defined(ARDUINO)
 #include <Arduino.h>
 #include <Preferences.h>
-
-#include <cmath>
+#endif
 
 // ---------------------------------------------------------------------------
-// Compile-time configuration.
+// Compile-time configuration and NVS-backed mutable settings.
 //
-// Everything in this header is a constant of the physical installation:
-// pins, PWM parameters, MQTT topic contract and timing defaults. Mutable,
-// user-tunable settings (fade / interval) live in NVS and are handled by
-// the Config class below.
+// Physical installation invariants (pins, PWM frequency/resolution, client ID,
+// MQTT topic base) live in namespace cfg. User-tunable settings live in NVS
+// ("flowers" namespace) and are managed by the Config class below.
 // ---------------------------------------------------------------------------
 
 namespace cfg {
@@ -27,7 +29,8 @@ constexpr uint8_t kPanelPins[kPanelCount] = {0, 1, 3, 4, 10};
 constexpr uint32_t kPwmFreqHz = 4000;
 constexpr uint8_t kPwmResolutionBits = 12;
 constexpr uint32_t kPwmMaxDuty = (1u << kPwmResolutionBits) - 1u;  // 4095
-constexpr uint16_t kFadeSteps = 200;
+// Continuous time-based fade refresh cadence (~66 Hz).
+constexpr uint32_t kFadeUpdateIntervalMs = 15;
 
 // --- Network ---------------------------------------------------------------
 constexpr char kClientId[] = "flowers-esp32";
@@ -42,19 +45,34 @@ constexpr char kTopicBottomLight[] = "home/flat7/flowers/bottomLight";
 constexpr char kTopicSunrise[] = "home/flat7/flowers/sunrise";
 constexpr char kTopicSunset[] = "home/flat7/flowers/sunset";
 constexpr char kTopicStartWave[] = "home/flat7/flowers/startWave";
+constexpr char kTopicEffect[] = "home/flat7/flowers/effect";
 constexpr char kTopicConfigFadeTime[] = "home/flat7/flowers/config/fadeTime";
 constexpr char kTopicConfigInterval[] = "home/flat7/flowers/config/interval";
+constexpr char kTopicConfigWaveMin[] = "home/flat7/flowers/config/waveMin";
+constexpr char kTopicConfigSunriseMinutes[] =
+    "home/flat7/flowers/config/sunriseMinutes";
+constexpr char kTopicConfigSunsetMinutes[] =
+    "home/flat7/flowers/config/sunsetMinutes";
+constexpr char kTopicConfigBreathing[] = "home/flat7/flowers/config/breathing";
+constexpr char kTopicConfigGlitch[] = "home/flat7/flowers/config/glitch";
 constexpr char kTopicConfigReboot[] = "home/flat7/flowers/config/reboot";
 
 // State / telemetry topics.
+constexpr char kTopicAvailability[] = "home/flat7/flowers/availability";
 constexpr char kTopicStatus[] = "home/flat7/flowers/status";
 constexpr char kTopicFullLightState[] = "home/flat7/flowers/fullLight_state";
 constexpr char kTopicTopLightState[] = "home/flat7/flowers/topLight_state";
-constexpr char kTopicBottomLightState[] = "home/flat7/flowers/bottomLight_state";
+constexpr char kTopicBottomLightState[] =
+    "home/flat7/flowers/bottomLight_state";
 constexpr char kTopicSunriseState[] = "home/flat7/flowers/sunrise_state";
 constexpr char kTopicSunsetState[] = "home/flat7/flowers/sunset_state";
 constexpr char kTopicStartWaveState[] = "home/flat7/flowers/startWave_state";
+constexpr char kTopicEffectState[] = "home/flat7/flowers/effect_state";
 constexpr char kTopicBrightnessState[] = "home/flat7/flowers/brightness_state";
+constexpr char kTopicConfigBreathingState[] =
+    "home/flat7/flowers/config/breathing_state";
+constexpr char kTopicConfigGlitchState[] =
+    "home/flat7/flowers/config/glitch_state";
 
 // Per-panel topic pieces:
 //   <kTopicPanelPrefix><id>[kTopicPanelStateSuffix]
@@ -65,49 +83,64 @@ constexpr char kTopicPanelBrightnessSuffix[] = "/brightness";
 constexpr char kTopicPanelBrightnessStateSuffix[] = "/brightness_state";
 
 // --- Timings ---------------------------------------------------------------
-constexpr unsigned long kBootUsbDelayMs = 5000;
-constexpr unsigned long kTelemetryIntervalMs = 10000;
-// Last-resort recovery when Wi-Fi or MQTT stays unavailable for 5 minutes.
-// A broker/Wi-Fi outage gets five minutes to recover before a reboot.
-constexpr unsigned long kConnectionWatchdogMs = 300000;
-constexpr unsigned long kWifiConnectRetryMs = 500;
+constexpr uint32_t kBootUsbDelayMs = 5000;
+constexpr uint32_t kTelemetryIntervalMs = 10000;
+// Last-resort recovery when Wi-Fi stays disconnected continuously for 5 min.
+// When Wi-Fi is alive and only MQTT is unreachable, the firmware keeps
+// reconnecting without rebooting so the plant lighting is not shut off.
+constexpr uint32_t kWifiWatchdogMs = 300000;
+constexpr uint32_t kWifiConnectRetryMs = 500;
 constexpr uint8_t kWifiConnectRetries = 20;
 
-// Sunrise: 5 panels, one every 2 minutes, 6 minutes per fade => 14 minutes.
-constexpr unsigned long kSunrisePanelIntervalMs = 120000;
-constexpr float kSunriseFadeSec = 360.0f;
-constexpr unsigned long kSunriseDurationMs = 14UL * 60UL * 1000UL;
-
-// Sunset: every lit panel fades linearly from its current perceived level to
-// 0% over exactly two hours. The panel brightness setpoint is not changed.
-constexpr unsigned long kSunsetDurationMs = 2UL * 60UL * 60UL * 1000UL;
-constexpr unsigned long kSunsetStepMs = 1000;
+// Sunrise & Sunset: every active panel ramps linearly in perceived lightness L*
+// between 0% and its NVS setpoint over the configured duration (default 2 h).
+constexpr uint32_t kSunStepMs = 500;
 constexpr float kSunsetQuickOffSec = 0.1f;
 
-// Breathing wave scheduling window (8..10 minutes).
+// Breathing half-cycle duration (down to wave floor, then back to setpoint).
+constexpr float kBreathHalfDurationSec = 2.0f;
+
+// Automatic ambient effect rotation window (8..10 minutes).
 constexpr int kBreathingMinSec = 480;
 constexpr int kBreathingMaxSec = 600;
 
 // Glitch scheduling window (3..4 minutes) and duration.
-constexpr unsigned long kGlitchMinIntervalMs = 180000;
-constexpr unsigned long kGlitchMaxIntervalMs = 240000;
-constexpr unsigned long kGlitchMinDurationMs = 200;
-constexpr unsigned long kGlitchMaxDurationMs = 500;
+constexpr uint32_t kGlitchMinIntervalMs = 180000;
+constexpr uint32_t kGlitchMaxIntervalMs = 240000;
+constexpr uint32_t kGlitchMinDurationMs = 200;
+constexpr uint32_t kGlitchMaxDurationMs = 500;
 
 // --- Mutable settings (NVS) ------------------------------------------------
 constexpr char kNvsNamespace[] = "flowers";
 constexpr char kNvsKeyFadeTime[] = "fadeTime";
 constexpr char kNvsKeyWaveInterval[] = "interval";
+constexpr char kNvsKeyWaveMin[] = "waveMin";
+constexpr char kNvsKeySunriseMinutes[] = "sunriseMin";
+constexpr char kNvsKeySunsetMinutes[] = "sunsetMin";
+constexpr char kNvsKeyBreathingEnabled[] = "breathEn";
+constexpr char kNvsKeyGlitchEnabled[] = "glitchEn";
 // One NVS blob with five per-panel brightness values and the global setpoint.
 constexpr char kNvsKeyPanelBrightness[] = "panelBrightness";
 
 constexpr float kDefaultFadeTimeSec = 2.0f;
 constexpr float kMinFadeTimeSec = 0.1f;
-constexpr float kMaxFadeTimeSec = 10.0f;
+constexpr float kMaxFadeTimeSec = 2.5f;
 
 constexpr float kDefaultWaveIntervalSec = 0.5f;
-constexpr float kMinWaveIntervalSec = 0.0f;
-constexpr float kMaxWaveIntervalSec = 5.0f;
+constexpr float kMinWaveIntervalSec = 0.1f;
+constexpr float kMaxWaveIntervalSec = 2.0f;
+
+// Wave dip floor setpoint (5..45 %). Each wave rolls setpoint +/- 5 % (0..50 %).
+constexpr uint8_t kDefaultWaveMinPercent = 15;
+constexpr uint8_t kMinWaveMinPercent = 5;
+constexpr uint8_t kMaxWaveMinPercent = 45;
+constexpr uint8_t kWaveMinJitterPercent = 5;
+constexpr uint8_t kWaveMinActualFloor = 0;
+constexpr uint8_t kWaveMinActualCeil = 50;
+
+constexpr uint16_t kDefaultSunDurationMin = 120;
+constexpr uint16_t kMinSunDurationMin = 10;
+constexpr uint16_t kMaxSunDurationMin = 180;
 
 constexpr int kDefaultBrightnessPercent = 100;
 constexpr int kMinBrightnessPercent = 1;
@@ -119,6 +152,11 @@ constexpr int kMaxBrightnessPercent = 100;
 struct DeviceSettings {
   float fadeTimeSec = cfg::kDefaultFadeTimeSec;
   float waveIntervalSec = cfg::kDefaultWaveIntervalSec;
+  uint8_t waveMinPercent = cfg::kDefaultWaveMinPercent;
+  uint16_t sunriseMinutes = cfg::kDefaultSunDurationMin;
+  uint16_t sunsetMinutes = cfg::kDefaultSunDurationMin;
+  bool breathingEnabled = true;
+  bool glitchEnabled = true;
 };
 
 // Persisted brightness, not power state: after boot all panels stay OFF.
@@ -137,34 +175,40 @@ struct PanelBrightnessSettings {
 static_assert(sizeof(PanelBrightnessSettings) == 7,
               "PanelBrightnessSettings NVS layout changed");
 
-// Reads and writes the user-tunable settings from/to NVS (Preferences).
-// Values are validated against the ranges above before they are persisted.
+// Reads and writes user-tunable settings from/to NVS (Preferences on ESP32,
+// in-memory store on native host tests).
 class Config {
  public:
-  // Opens the NVS namespace and loads the stored settings. Missing or
-  // out-of-range values fall back to the defaults. Returns true if NVS is
-  // available.
   bool begin();
 
   const DeviceSettings& settings() const { return _settings; }
   float fadeTimeSec() const { return _settings.fadeTimeSec; }
   float waveIntervalSec() const { return _settings.waveIntervalSec; }
+  uint8_t waveMinPercent() const { return _settings.waveMinPercent; }
+  uint16_t sunriseMinutes() const { return _settings.sunriseMinutes; }
+  uint16_t sunsetMinutes() const { return _settings.sunsetMinutes; }
+  uint32_t sunriseDurationMs() const {
+    return static_cast<uint32_t>(_settings.sunriseMinutes) * 60UL * 1000UL;
+  }
+  uint32_t sunsetDurationMs() const {
+    return static_cast<uint32_t>(_settings.sunsetMinutes) * 60UL * 1000UL;
+  }
+  bool breathingEnabled() const { return _settings.breathingEnabled; }
+  bool glitchEnabled() const { return _settings.glitchEnabled; }
   bool ready() const { return _ready; }
 
   const PanelBrightnessSettings& panelBrightness() const {
     return _panelBrightness;
   }
-  // Validates and persists the whole 5-panel brightness block atomically.
-  // Returns false when NVS is unavailable or a value is out of range.
   bool savePanelBrightness(const PanelBrightnessSettings& settings);
 
-  // Validates, applies and persists the value. Returns false when the
-  // value is out of range or NVS is not available.
   bool setFadeTimeSec(float seconds);
   bool setWaveIntervalSec(float seconds);
-
-  // Restores and persists the compile-time defaults.
-  bool resetToDefaults();
+  bool setWaveMinPercent(uint8_t percent);
+  bool setSunriseMinutes(uint16_t minutes);
+  bool setSunsetMinutes(uint16_t minutes);
+  bool setBreathingEnabled(bool enabled);
+  bool setGlitchEnabled(bool enabled);
 
   static bool isValidFadeTime(float seconds) {
     return std::isfinite(seconds) && seconds >= cfg::kMinFadeTimeSec &&
@@ -174,12 +218,22 @@ class Config {
     return std::isfinite(seconds) && seconds >= cfg::kMinWaveIntervalSec &&
            seconds <= cfg::kMaxWaveIntervalSec;
   }
+  static bool isValidWaveMin(uint8_t percent) {
+    return percent >= cfg::kMinWaveMinPercent &&
+           percent <= cfg::kMaxWaveMinPercent;
+  }
+  static bool isValidSunDuration(uint16_t minutes) {
+    return minutes >= cfg::kMinSunDurationMin &&
+           minutes <= cfg::kMaxSunDurationMin;
+  }
 
  private:
   bool persistFloat(const char* key, float value);
   bool loadPanelBrightness();
 
+#if defined(ARDUINO)
   Preferences _prefs;
+#endif
   DeviceSettings _settings;
   PanelBrightnessSettings _panelBrightness;
   bool _ready = false;

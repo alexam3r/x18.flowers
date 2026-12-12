@@ -4,7 +4,7 @@
  * Вход:  msg.payload — JSON-строка или уже разобранный объект телеметрии
  *        home/flat7/flowers/status.
  * Выход: msg.topic   — INSERT-запрос;
- *        msg.payload — массив параметров для MySQL-node
+ *        msg.payload — массив из 21 параметра для MySQL-node
  *                      (node-red-node-mysql: query = msg.topic,
  *                       params = msg.payload).
  *
@@ -57,6 +57,16 @@ const toFloat = (value, fallback, min, max) => {
     return Number(Math.min(max, Math.max(min, number)).toFixed(2));
 };
 
+const toMode = (value, fallback) => {
+    const text = String(value || fallback).trim().toUpperCase().slice(0, 16);
+    return text.length > 0 ? text : fallback;
+};
+
+const toEffect = (value) => {
+    const text = String(value || 'none').trim().toLowerCase().slice(0, 16);
+    return text.length > 0 ? text : 'none';
+};
+
 // Новый формат: {"state": "ON", "brightness": 100}.
 // Старый формат "ON"/"OFF" тоже поддерживается: яркость тогда 0.
 const toPanel = (raw) => {
@@ -90,18 +100,24 @@ const panelParams = [1, 2, 3, 4, 5].flatMap((index) => {
 
 const insertQuery = `
     INSERT INTO flowers_status
-        (created_at, free_ram, uptime_s, sunrise_mode, fade_s, int_s,
-         brightness, p1_on, p1_brightness, p2_on, p2_brightness,
+        (created_at, free_ram, uptime_s, reset_reason, rssi,
+         sunrise_mode, sunset_mode, active_effect,
+         fade_s, int_s, brightness,
+         p1_on, p1_brightness, p2_on, p2_brightness,
          p3_on, p3_brightness, p4_on, p4_brightness, p5_on, p5_brightness)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 `;
 
 msg.topic = insertQuery;
 msg.payload = [
     createdAt,
     toInt(system.free_ram, 0, 0, 4294967295),
-    toInt(system.uptime, 0, 0, 4294967295),
-    String(system.sunrise_mode || 'OFF').trim().toUpperCase().slice(0, 16),
+    toInt(system.uptime, 0, 0, Number.MAX_SAFE_INTEGER),
+    toMode(system.reset_reason, 'UNKNOWN'),
+    toInt(system.rssi, 0, -150, 20),
+    toMode(system.sunrise_mode, 'OFF'),
+    toMode(system.sunset_mode, 'OFF'),
+    toEffect(system.effect),
     toFloat(config.fade_s, 0, 0, 99.99),
     toFloat(config.int_s, 0, 0, 99.99),
     toInt(data.brightness, 0, 0, 100),

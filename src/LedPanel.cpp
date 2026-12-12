@@ -3,6 +3,7 @@
 #include <cmath>
 
 #include "Cie1931.h"
+#include "PlatformHal.h"
 
 static_assert(cie1931::kMaxDuty == cfg::kPwmMaxDuty,
               "CIE1931 max duty must match the 12-bit PWM range");
@@ -10,6 +11,10 @@ static_assert(cie1931::kMaxDuty == cfg::kPwmMaxDuty,
 namespace {
 constexpr float kMinFadeSec = 0.1f;
 constexpr float kMinBreathSec = 0.1f;
+// Short interactive transitions get a gentle S-curve; long fades stay linear L*.
+constexpr float kSmoothstepMaxSec = 10.0f;
+
+inline float applySmoothstep(float t) { return t * t * (3.0f - 2.0f * t); }
 }  // namespace
 
 bool LedPanel::begin(uint8_t pin, uint8_t id) {
@@ -17,20 +22,14 @@ bool LedPanel::begin(uint8_t pin, uint8_t id) {
 
   _pin = pin;
   _id = id;
-
-#if defined(ESP_ARDUINO_VERSION_MAJOR) && ESP_ARDUINO_VERSION_MAJOR >= 3
-  const bool attached =
-      ledcAttach(_pin, cfg::kPwmFreqHz, cfg::kPwmResolutionBits);
-#else
-  _channel = (id > 0) ? static_cast<uint8_t>(id - 1) : 0;
-  ledcSetup(_channel, cfg::kPwmFreqHz, cfg::kPwmResolutionBits);
-  ledcAttachPin(_pin, _channel);
-  const bool attached = true;
+  const uint8_t channel = (id > 0) ? static_cast<uint8_t>(id - 1) : 0;
+#if !defined(ESP_ARDUINO_VERSION_MAJOR) || ESP_ARDUINO_VERSION_MAJOR < 3
+  _channel = channel;
 #endif
 
-  if (!attached) {
-    Serial.printf("PANEL %u: LEDC attach failed on GPIO %u\n",
-                  static_cast<unsigned>(_id), static_cast<unsigned>(_pin));
+  if (!hal::pwmAttach(_pin, channel, cfg::kPwmFreqHz, cfg::kPwmResolutionBits)) {
+    FLOWERS_LOGF("PANEL %u: LEDC attach failed on GPIO %u\n",
+                 static_cast<unsigned>(_id), static_cast<unsigned>(_pin));
     return false;
   }
 
@@ -46,13 +45,10 @@ bool LedPanel::begin(uint8_t pin, uint8_t id) {
 
 void LedPanel::setOn(bool on, float durationSec) {
   if (_breathing) cancelBreathing();
-
-  if (_isOn != on) {
-    _isOn = on;
-    _stateChanged = true;
-  }
-
-  fadeTo(on ? _panelBrightnessPercent : 0.0f, durationSec);
+  _isOn = on;
+  const float effectiveSec = (durationSec < 0.0f) ? config.fadeTimeSec() : durationSec;
+  fadeTo(on ? _panelBrightnessPercent : 0.0f, effectiveSec,
+         effectiveSec <= kSmoothstepMaxSec);
 }
 
 void LedPanel::setBrightnessPercent(float percent, float durationSec) {
@@ -64,25 +60,31 @@ void LedPanel::setBrightnessPercent(float percent, float durationSec) {
     requested = static_cast<float>(cfg::kMaxBrightnessPercent);
   }
 
-  if (fabsf(requested - _panelBrightnessPercent) > 0.001f) {
-    _panelBrightnessPercent = requested;
-    _brightnessChanged = true;
-  }
+  _panelBrightnessPercent = requested;
 
   if (!_isOn) return;
 
   if (_breathing) cancelBreathing();
-  fadeTo(_panelBrightnessPercent, durationSec);
+  const float effectiveSec = (durationSec < 0.0f) ? config.fadeTimeSec() : durationSec;
+  fadeTo(_panelBrightnessPercent, effectiveSec,
+         effectiveSec <= kSmoothstepMaxSec);
 }
 
-bool LedPanel::startBreathing(float durationSec) {
+bool LedPanel::startBreathing(float durationSec, float minPercent) {
   if (!_initialized || !_isOn || _breathing) return false;
+
+  float floorPercent = cie1931::clampPercent(minPercent);
+  // If this shelf is already dimmer than the requested floor, dip to half of
+  // its setpoint so the wave remains visible without brightening up.
+  if (floorPercent >= _panelBrightnessPercent) {
+    floorPercent = _panelBrightnessPercent * 0.5f;
+  }
 
   _breathing = true;
   _breathPhaseDown = true;
   _breathDurationSec = (durationSec < kMinBreathSec) ? kMinBreathSec : durationSec;
 
-  fadeTo(0.0f, _breathDurationSec);
+  fadeTo(floorPercent, _breathDurationSec, true);
   return true;
 }
 
@@ -90,7 +92,8 @@ void LedPanel::cancelBreathing() {
   if (!_breathing) return;
   _breathing = false;
   _breathPhaseDown = false;
-  fadeTo(_isOn ? _panelBrightnessPercent : 0.0f, config.fadeTimeSec());
+  const float sec = config.fadeTimeSec();
+  fadeTo(_isOn ? _panelBrightnessPercent : 0.0f, sec, sec <= kSmoothstepMaxSec);
 }
 
 void LedPanel::setRawPwm(uint16_t duty) {
@@ -99,30 +102,23 @@ void LedPanel::setRawPwm(uint16_t duty) {
   writeDuty(duty);
 }
 
-void LedPanel::setSunsetPercent(float percent) {
+void LedPanel::setEffectPercent(float percent, bool markOn) {
   if (!_initialized) return;
 
   _fading = false;
   _breathing = false;
-  if (!_isOn) {
+  if (markOn) {
     _isOn = true;
-    _stateChanged = true;
   }
-
-  _currentPercent = cie1931::clampPercent(percent);
-  _currentDuty = cie1931::percentToDuty(_currentPercent);
-  writeDuty(_currentDuty);
+  applyPercent(percent);
 }
 
-void LedPanel::finishSunset() {
+void LedPanel::finishEffectOff() {
   if (!_initialized) return;
 
   _fading = false;
   _breathing = false;
-  if (_isOn) {
-    _isOn = false;
-    _stateChanged = true;
-  }
+  _isOn = false;
   _currentPercent = 0.0f;
   _currentDuty = 0;
   writeDuty(0);
@@ -131,42 +127,38 @@ void LedPanel::finishSunset() {
 void LedPanel::update() {
   if (!_initialized || !_fading) return;
 
-  const unsigned long now = millis();
-  const unsigned long elapsed = now - _lastStepMs;
-  if (elapsed < static_cast<unsigned long>(_stepDelayMs)) return;
+  const uint32_t now = hal::nowMs();
+  const uint32_t elapsed = now - _fadeStartMs;
 
-  // Catch up if the main loop was blocked (MQTT, effects, ...), while still
-  // guaranteeing exactly kFadeSteps interpolation points.
-  unsigned long steps = elapsed / static_cast<unsigned long>(_stepDelayMs);
-  const uint16_t remaining =
-      static_cast<uint16_t>(cfg::kFadeSteps - _fadeStep);
-  if (steps > remaining) steps = remaining;
-  _fadeStep = static_cast<uint16_t>(_fadeStep + steps);
-  _lastStepMs += steps * static_cast<unsigned long>(_stepDelayMs);
+  if (elapsed >= _fadeDurationMs) {
+    _fading = false;
+    applyPercent(_fadeTargetPercent, true);
 
-  const float progress =
-      static_cast<float>(_fadeStep) / static_cast<float>(cfg::kFadeSteps);
-  applyPercent(_fadeStartPercent +
-               (_fadeTargetPercent - _fadeStartPercent) * progress);
+    if (!_breathing) return;
 
-  if (_fadeStep < cfg::kFadeSteps) return;
-
-  _fading = false;
-  applyPercent(_fadeTargetPercent);
-
-  if (!_breathing) return;
-
-  if (_breathPhaseDown) {
-    // Bottom of the breath reached: immediately climb back to this panel's
-    // own brightness (not the global one).
-    _breathPhaseDown = false;
-    fadeTo(_panelBrightnessPercent, _breathDurationSec);
-  } else {
-    _breathing = false;
+    if (_breathPhaseDown) {
+      // Bottom of the breath reached: climb back to this panel's own setpoint.
+      _breathPhaseDown = false;
+      fadeTo(_panelBrightnessPercent, _breathDurationSec, true);
+    } else {
+      _breathing = false;
+    }
+    return;
   }
+
+  if (now - _lastFadeUpdateMs < cfg::kFadeUpdateIntervalMs) {
+    return;
+  }
+  _lastFadeUpdateMs = now;
+
+  float t = static_cast<float>(elapsed) / static_cast<float>(_fadeDurationMs);
+  if (_smoothstep) {
+    t = applySmoothstep(t);
+  }
+  applyPercent(_fadeStartPercent + (_fadeTargetPercent - _fadeStartPercent) * t);
 }
 
-void LedPanel::fadeTo(float targetPercent, float durationSec) {
+void LedPanel::fadeTo(float targetPercent, float durationSec, bool smoothstep) {
   targetPercent = cie1931::clampPercent(targetPercent);
 
   if (durationSec < 0.0f) {
@@ -182,47 +174,39 @@ void LedPanel::fadeTo(float targetPercent, float durationSec) {
     return;
   }
 
-  if (!_breathing &&
-      fabsf(targetPercent - _currentPercent) <= 0.005f) {
-    applyPercent(targetPercent);
+  if (!_breathing && fabsf(targetPercent - _currentPercent) <= 0.005f) {
+    applyPercent(targetPercent, true);
     _fading = false;
     return;
   }
 
-  int delayMs =
-      static_cast<int>((durationSec * 1000.0f) / static_cast<float>(cfg::kFadeSteps));
-  if (delayMs < 1) delayMs = 1;
+  const uint32_t durationMs =
+      static_cast<uint32_t>(std::lroundf(durationSec * 1000.0f));
+  const uint32_t now = hal::nowMs();
 
   _fadeStartPercent = _currentPercent;
   _fadeTargetPercent = targetPercent;
-  _fadeStep = 0;
-  _stepDelayMs = delayMs;
-  _lastStepMs = millis();
+  _fadeStartMs = now;
+  _fadeDurationMs = (durationMs < 1u) ? 1u : durationMs;
+  _lastFadeUpdateMs = now;
+  _smoothstep = smoothstep;
   _fading = true;
 }
 
-void LedPanel::applyPercent(float percent) {
-  _currentPercent = cie1931::clampPercent(percent);
-  _currentDuty = cie1931::percentToDuty(_currentPercent);
-  writeDuty(_currentDuty);
+void LedPanel::applyPercent(float percent, bool forceWrite) {
+  const float clamped = cie1931::clampPercent(percent);
+  const uint16_t duty = cie1931::percentToDuty(clamped);
+  _currentPercent = clamped;
+  if (forceWrite || duty != _currentDuty) {
+    _currentDuty = duty;
+    writeDuty(_currentDuty);
+  }
 }
 
 void LedPanel::writeDuty(uint16_t duty) {
 #if defined(ESP_ARDUINO_VERSION_MAJOR) && ESP_ARDUINO_VERSION_MAJOR >= 3
-  ledcWrite(_pin, duty);
+  hal::pwmWrite(_pin, 0, duty);
 #else
-  ledcWrite(_channel, duty);
+  hal::pwmWrite(_pin, _channel, duty);
 #endif
-}
-
-bool LedPanel::consumeStateChanged() {
-  const bool changed = _stateChanged;
-  _stateChanged = false;
-  return changed;
-}
-
-bool LedPanel::consumeBrightnessChanged() {
-  const bool changed = _brightnessChanged;
-  _brightnessChanged = false;
-  return changed;
 }

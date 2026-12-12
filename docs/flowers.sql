@@ -6,12 +6,17 @@
 -- смещение безопасно. EVENT очистки использует то же смещение.
 -- VIEW flowers_status_local дополнительно отдаёт created_at_utc.
 --
--- ВАЖНО: если таблица flowers_status уже создана старой версией
--- (колонки uptime и p1..p5-строки), CREATE TABLE IF NOT EXISTS её не изменит.
--- Сохраните старую таблицу и создайте новую:
---   RENAME TABLE flowers_status TO flowers_status_v1;
--- Затем выполните этот файл. Если старые данные не нужны, таблицу можно
--- удалить вместо переименования.
+-- МИГРАЦИЯ с предыдущей версии таблицы (если таблица flowers_status уже есть,
+-- но без колонок reset_reason, rssi, sunset_mode, active_effect):
+--
+--   ALTER TABLE flowers_status
+--     MODIFY COLUMN uptime_s BIGINT UNSIGNED NOT NULL COMMENT 'uptime (64-bit), секунды',
+--     ADD COLUMN reset_reason  VARCHAR(16) NOT NULL DEFAULT 'UNKNOWN' AFTER uptime_s,
+--     ADD COLUMN rssi          SMALLINT    NOT NULL DEFAULT 0         AFTER reset_reason,
+--     ADD COLUMN sunset_mode   VARCHAR(16) NOT NULL DEFAULT 'OFF'     AFTER sunrise_mode,
+--     ADD COLUMN active_effect VARCHAR(16) NOT NULL DEFAULT 'none'    AFTER sunset_mode;
+--
+-- Затем выполните блок CREATE OR REPLACE VIEW и блок EVENT ниже.
 --
 -- Очистка старых записей выполняется EVENT-ом, а не DELETE в каждом INSERT:
 -- один DELETE на каждую телеметрию (раз в 10 с) создаёт лишнюю нагрузку и
@@ -19,23 +24,27 @@
 -- продолжает работать, даже если Node-RED временно остановлен.
 
 CREATE TABLE IF NOT EXISTS flowers_status (
-  id              BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
-  created_at      DATETIME(3)     NOT NULL COMMENT 'Europe/Moscow (+03:00), время замера',
-  free_ram        INT UNSIGNED    NOT NULL COMMENT 'ESP.getFreeHeap(), байт',
-  uptime_s        INT UNSIGNED    NOT NULL COMMENT 'uptime, секунды',
-  sunrise_mode    VARCHAR(16)     NOT NULL DEFAULT 'OFF' COMMENT 'OFF / ACTIVE',
-  fade_s          DECIMAL(4,2)    NOT NULL COMMENT 'fadeTime, секунды',
-  int_s           DECIMAL(4,2)    NOT NULL COMMENT 'interval каскада, секунды',
+  id              BIGINT UNSIGNED  NOT NULL AUTO_INCREMENT,
+  created_at      DATETIME(3)      NOT NULL COMMENT 'Europe/Moscow (+03:00), время замера',
+  free_ram        INT UNSIGNED     NOT NULL COMMENT 'ESP.getFreeHeap(), байт',
+  uptime_s        BIGINT UNSIGNED  NOT NULL COMMENT 'uptime (64-bit), секунды',
+  reset_reason    VARCHAR(16)      NOT NULL DEFAULT 'UNKNOWN' COMMENT 'POWERON/SW/BROWNOUT/PWR_GLITCH/USB/...',
+  rssi            SMALLINT         NOT NULL DEFAULT 0 COMMENT 'Wi-Fi RSSI, dBm',
+  sunrise_mode    VARCHAR(16)      NOT NULL DEFAULT 'OFF' COMMENT 'OFF / ACTIVE',
+  sunset_mode     VARCHAR(16)      NOT NULL DEFAULT 'OFF' COMMENT 'OFF / ACTIVE',
+  active_effect   VARCHAR(16)      NOT NULL DEFAULT 'none' COMMENT 'none/breathing/candle/glitch',
+  fade_s          DECIMAL(4,2)     NOT NULL COMMENT 'fadeTime, секунды',
+  int_s           DECIMAL(4,2)     NOT NULL COMMENT 'interval каскада, секунды',
   brightness      TINYINT UNSIGNED NOT NULL COMMENT 'глобальная яркость, %',
-  p1_on           TINYINT(1)      NOT NULL COMMENT '1 = ON, 0 = OFF',
+  p1_on           TINYINT(1)       NOT NULL COMMENT '1 = ON, 0 = OFF',
   p1_brightness   TINYINT UNSIGNED NOT NULL COMMENT 'яркость полки 1, %',
-  p2_on           TINYINT(1)      NOT NULL COMMENT '1 = ON, 0 = OFF',
+  p2_on           TINYINT(1)       NOT NULL COMMENT '1 = ON, 0 = OFF',
   p2_brightness   TINYINT UNSIGNED NOT NULL COMMENT 'яркость полки 2, %',
-  p3_on           TINYINT(1)      NOT NULL COMMENT '1 = ON, 0 = OFF',
+  p3_on           TINYINT(1)       NOT NULL COMMENT '1 = ON, 0 = OFF',
   p3_brightness   TINYINT UNSIGNED NOT NULL COMMENT 'яркость полки 3, %',
-  p4_on           TINYINT(1)      NOT NULL COMMENT '1 = ON, 0 = OFF',
+  p4_on           TINYINT(1)       NOT NULL COMMENT '1 = ON, 0 = OFF',
   p4_brightness   TINYINT UNSIGNED NOT NULL COMMENT 'яркость полки 4, %',
-  p5_on           TINYINT(1)      NOT NULL COMMENT '1 = ON, 0 = OFF',
+  p5_on           TINYINT(1)       NOT NULL COMMENT '1 = ON, 0 = OFF',
   p5_brightness   TINYINT UNSIGNED NOT NULL COMMENT 'яркость полки 5, %',
   PRIMARY KEY (id),
   KEY idx_created_at (created_at)
@@ -54,7 +63,11 @@ SELECT
   CONVERT_TZ(created_at, '+03:00', '+00:00') AS created_at_utc,
   free_ram,
   uptime_s,
+  reset_reason,
+  rssi,
   sunrise_mode,
+  sunset_mode,
+  active_effect,
   fade_s,
   int_s,
   brightness,
@@ -70,16 +83,6 @@ SELECT
   p5_brightness
 FROM flowers_status;
 
--- Миграция существующих данных:
--- * если таблица уже хранит московское время (+03:00) — ничего не делать;
--- * если таблица хранит UTC (предыдущая версия схемы) — один раз, при
---   остановленном Node-RED и после backup, сдвинуть строки вперёд:
---     UPDATE flowers_status
---     SET created_at = created_at + INTERVAL 3 HOUR;
--- * если история не нужна — TRUNCATE TABLE flowers_status;
--- Не применяйте UPDATE к смешанным данным: сначала убедитесь, что все
--- строки писались в одном часовом поясе.
-
 -- Проверить планировщик событий:
 --   SHOW VARIABLES LIKE 'event_scheduler';
 -- Если OFF, включить (нужны права SUPER / SYSTEM_VARIABLES_ADMIN):
@@ -89,7 +92,7 @@ FROM flowers_status;
 --   event_scheduler=ON
 
 -- DROP + CREATE, а не CREATE EVENT IF NOT EXISTS: IF NOT EXISTS не обновляет
--- тело уже существующего EVENT, и старый UTC-cutoff остался бы активным.
+-- тело уже существующего EVENT.
 DROP EVENT IF EXISTS ev_flowers_status_cleanup;
 
 CREATE EVENT ev_flowers_status_cleanup

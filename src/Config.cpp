@@ -1,7 +1,5 @@
 #include "Config.h"
 
-#include <Preferences.h>
-
 #include <cstring>
 
 namespace {
@@ -26,6 +24,8 @@ Config config;
 bool Config::begin() {
   _settings = DeviceSettings{};
   _panelBrightness = PanelBrightnessSettings{};
+
+#if defined(ARDUINO)
   _ready = _prefs.begin(cfg::kNvsNamespace, false);
   if (!_ready) {
     Serial.println("CONFIG: NVS unavailable, using defaults");
@@ -38,19 +38,51 @@ bool Config::begin() {
       _prefs.getFloat(cfg::kNvsKeyFadeTime, cfg::kDefaultFadeTimeSec);
   const float storedInterval =
       _prefs.getFloat(cfg::kNvsKeyWaveInterval, cfg::kDefaultWaveIntervalSec);
+  const uint8_t storedWaveMin =
+      _prefs.getUChar(cfg::kNvsKeyWaveMin, cfg::kDefaultWaveMinPercent);
+  const uint16_t storedSunriseMin = _prefs.getUShort(
+      cfg::kNvsKeySunriseMinutes, cfg::kDefaultSunDurationMin);
+  const uint16_t storedSunsetMin =
+      _prefs.getUShort(cfg::kNvsKeySunsetMinutes, cfg::kDefaultSunDurationMin);
+  const bool storedBreathing =
+      _prefs.getBool(cfg::kNvsKeyBreathingEnabled, true);
+  const bool storedGlitch = _prefs.getBool(cfg::kNvsKeyGlitchEnabled, true);
 
   _settings.fadeTimeSec =
       isValidFadeTime(storedFade) ? storedFade : cfg::kDefaultFadeTimeSec;
   _settings.waveIntervalSec = isValidWaveInterval(storedInterval)
                                   ? storedInterval
                                   : cfg::kDefaultWaveIntervalSec;
+  _settings.waveMinPercent = isValidWaveMin(storedWaveMin)
+                                 ? storedWaveMin
+                                 : cfg::kDefaultWaveMinPercent;
+  _settings.sunriseMinutes = isValidSunDuration(storedSunriseMin)
+                                 ? storedSunriseMin
+                                 : cfg::kDefaultSunDurationMin;
+  _settings.sunsetMinutes = isValidSunDuration(storedSunsetMin)
+                                ? storedSunsetMin
+                                : cfg::kDefaultSunDurationMin;
+  _settings.breathingEnabled = storedBreathing;
+  _settings.glitchEnabled = storedGlitch;
 
-  Serial.printf("CONFIG: loaded fade=%.2f s, interval=%.2f s\n",
-                _settings.fadeTimeSec, _settings.waveIntervalSec);
+  Serial.printf(
+      "CONFIG: loaded fade=%.2f s, interval=%.2f s, waveMin=%u%%, "
+      "sun=%u/%u min, autoEffects=%s, glitch=%s\n",
+      _settings.fadeTimeSec, _settings.waveIntervalSec,
+      static_cast<unsigned>(_settings.waveMinPercent),
+      static_cast<unsigned>(_settings.sunriseMinutes),
+      static_cast<unsigned>(_settings.sunsetMinutes),
+      _settings.breathingEnabled ? "ON" : "OFF",
+      _settings.glitchEnabled ? "ON" : "OFF");
   return true;
+#else
+  _ready = true;
+  return true;
+#endif
 }
 
 bool Config::loadPanelBrightness() {
+#if defined(ARDUINO)
   PanelBrightnessSettings stored;
   const size_t read =
       _prefs.getBytes(cfg::kNvsKeyPanelBrightness, &stored, sizeof(stored));
@@ -75,6 +107,9 @@ bool Config::loadPanelBrightness() {
       static_cast<unsigned>(_panelBrightness.panelPercent[4]),
       static_cast<unsigned>(_panelBrightness.globalPercent));
   return true;
+#else
+  return true;
+#endif
 }
 
 bool Config::savePanelBrightness(const PanelBrightnessSettings& settings) {
@@ -90,10 +125,12 @@ bool Config::savePanelBrightness(const PanelBrightnessSettings& settings) {
     return true;  // nothing changed
   }
 
+#if defined(ARDUINO)
   if (_prefs.putBytes(cfg::kNvsKeyPanelBrightness, &next, sizeof(next)) !=
       sizeof(next)) {
     return false;
   }
+#endif
 
   _panelBrightness = next;
   return true;
@@ -101,7 +138,13 @@ bool Config::savePanelBrightness(const PanelBrightnessSettings& settings) {
 
 bool Config::persistFloat(const char* key, float value) {
   if (!_ready) return false;
+#if defined(ARDUINO)
   return _prefs.putFloat(key, value) == sizeof(float);
+#else
+  (void)key;
+  (void)value;
+  return true;
+#endif
 }
 
 bool Config::setFadeTimeSec(float seconds) {
@@ -118,18 +161,59 @@ bool Config::setWaveIntervalSec(float seconds) {
   return true;
 }
 
-bool Config::resetToDefaults() {
+bool Config::setWaveMinPercent(uint8_t percent) {
+  if (!isValidWaveMin(percent) || !_ready) return false;
+#if defined(ARDUINO)
+  if (_prefs.putUChar(cfg::kNvsKeyWaveMin, percent) != sizeof(uint8_t)) {
+    return false;
+  }
+#endif
+  _settings.waveMinPercent = percent;
+  return true;
+}
+
+bool Config::setSunriseMinutes(uint16_t minutes) {
+  if (!isValidSunDuration(minutes) || !_ready) return false;
+#if defined(ARDUINO)
+  if (_prefs.putUShort(cfg::kNvsKeySunriseMinutes, minutes) !=
+      sizeof(uint16_t)) {
+    return false;
+  }
+#endif
+  _settings.sunriseMinutes = minutes;
+  return true;
+}
+
+bool Config::setSunsetMinutes(uint16_t minutes) {
+  if (!isValidSunDuration(minutes) || !_ready) return false;
+#if defined(ARDUINO)
+  if (_prefs.putUShort(cfg::kNvsKeySunsetMinutes, minutes) !=
+      sizeof(uint16_t)) {
+    return false;
+  }
+#endif
+  _settings.sunsetMinutes = minutes;
+  return true;
+}
+
+bool Config::setBreathingEnabled(bool enabled) {
   if (!_ready) return false;
-  const bool fadeSaved =
-      persistFloat(cfg::kNvsKeyFadeTime, cfg::kDefaultFadeTimeSec);
-  const bool intervalSaved = persistFloat(cfg::kNvsKeyWaveInterval,
-                                          cfg::kDefaultWaveIntervalSec);
-  const PanelBrightnessSettings defaults;
-  const bool brightnessSaved =
-      _prefs.putBytes(cfg::kNvsKeyPanelBrightness, &defaults,
-                      sizeof(defaults)) == sizeof(defaults);
-  if (!fadeSaved || !intervalSaved || !brightnessSaved) return false;
-  _settings = DeviceSettings{};
-  _panelBrightness = defaults;
+#if defined(ARDUINO)
+  if (_prefs.putBool(cfg::kNvsKeyBreathingEnabled, enabled) != sizeof(bool)) {
+    return false;
+  }
+#endif
+  _settings.breathingEnabled = enabled;
+  return true;
+}
+
+bool Config::setGlitchEnabled(bool enabled) {
+  if (!_ready) return false;
+#if defined(ARDUINO)
+  if (_prefs.putBool(cfg::kNvsKeyGlitchEnabled, enabled) != sizeof(bool)) {
+    return false;
+  }
+#endif
+  _settings.glitchEnabled = enabled;
   return true;
 }

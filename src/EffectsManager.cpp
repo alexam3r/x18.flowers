@@ -1,402 +1,339 @@
 #include "EffectsManager.h"
 
-#include "LedPanel.h"
-#include "NetworkManager.h"
+#include <cmath>
+#include <cstring>
 
-// 4 x 120 s between starts + 360 s fade = 840 s = 14 minutes.
-static_assert(cfg::kSunriseDurationMs ==
-                  static_cast<unsigned long>(cfg::kPanelCount - 1) *
-                          cfg::kSunrisePanelIntervalMs +
-                      static_cast<unsigned long>(cfg::kSunriseFadeSec * 1000.0f),
-              "Sunrise schedule must remain 14 minutes");
+#include "IEffectsObserver.h"
+#include "LedPanel.h"
+#include "PlatformHal.h"
+
+namespace {
+constexpr uint32_t kCandleFrameMs = 30;
+constexpr uint32_t kCandleTotalMs = 20000;  // 20 s gentle decorative flicker
+constexpr uint32_t kCandleRampMs = 2000;
+
+inline float smoothstep01(float t) {
+  if (t <= 0.0f) return 0.0f;
+  if (t >= 1.0f) return 1.0f;
+  return t * t * (3.0f - 2.0f * t);
+}
+
+inline float trapezoidEnvelope(uint32_t elapsedMs, uint32_t totalMs,
+                               uint32_t rampMs) {
+  if (elapsedMs < rampMs) {
+    return smoothstep01(static_cast<float>(elapsedMs) /
+                        static_cast<float>(rampMs));
+  }
+  if (elapsedMs + rampMs > totalMs) {
+    return smoothstep01(static_cast<float>(totalMs - elapsedMs) /
+                        static_cast<float>(rampMs));
+  }
+  return 1.0f;
+}
+
+float rollWaveFloorPercent() {
+  const int base = static_cast<int>(config.waveMinPercent());
+  const int jitter = static_cast<int>(cfg::kWaveMinJitterPercent);
+  int low = base - jitter;
+  int high = base + jitter;
+  if (low < static_cast<int>(cfg::kWaveMinActualFloor)) {
+    low = static_cast<int>(cfg::kWaveMinActualFloor);
+  }
+  if (high > static_cast<int>(cfg::kWaveMinActualCeil)) {
+    high = static_cast<int>(cfg::kWaveMinActualCeil);
+  }
+  // randomRange is [min, max), so high + 1 makes the upper bound inclusive.
+  return static_cast<float>(hal::randomRange(low, high + 1));
+}
+}  // namespace
+
+const char* effectKindName(EffectKind kind) {
+  switch (kind) {
+    case EffectKind::Breathing:
+      return "breathing";
+    case EffectKind::Candle:
+      return "candle";
+    case EffectKind::Glitch:
+      return "glitch";
+    case EffectKind::None:
+    default:
+      return "none";
+  }
+}
+
+bool parseEffectKind(const char* name, EffectKind& out) {
+  if (name == nullptr) return false;
+  if (std::strcmp(name, "none") == 0 || std::strcmp(name, "off") == 0 ||
+      std::strcmp(name, "OFF") == 0) {
+    out = EffectKind::None;
+    return true;
+  }
+  if (std::strcmp(name, "breathing") == 0) {
+    out = EffectKind::Breathing;
+    return true;
+  }
+  if (std::strcmp(name, "candle") == 0) {
+    out = EffectKind::Candle;
+    return true;
+  }
+  if (std::strcmp(name, "glitch") == 0) {
+    out = EffectKind::Glitch;
+    return true;
+  }
+  return false;
+}
 
 void EffectsManager::begin(LedPanel* panels, uint8_t panelCount,
-                           FlowersNetworkManager* network) {
+                           IEffectsObserver* observer) {
   _panels = panels;
   _panelCount =
       (panelCount > cfg::kPanelCount) ? cfg::kPanelCount : panelCount;
-  _network = network;
+  _observer = observer;
 
   _sunriseActive = false;
   _sunriseStartMs = 0;
-  for (bool& started : _sunriseStarted) {
-    started = false;
-  }
+  _sunriseDurationMs = 0;
+  _sunriseLastStepMs = 0;
 
   _sunsetActive = false;
   _sunsetStartMs = 0;
+  _sunsetDurationMs = 0;
   _sunsetLastStepMs = 0;
+
   for (uint8_t i = 0; i < cfg::kPanelCount; ++i) {
+    _sunriseTargetPercent[i] = 0.0f;
+    _sunrisePanelActive[i] = false;
     _sunsetStartPercent[i] = 0.0f;
     _sunsetPanelActive[i] = false;
+    _pending[i] = PendingPanelAction{};
   }
 
-  _wave.active = false;
+  _breathing = BreathingWave{};
+  _candle = CandleEffect{};
+  resetAutoEffectSchedule();
 
-  _breathing.active = false;
-  _breathing.count = 0;
-  _breathing.index = 0;
-  _breathing.lastStepMs = 0;
-  resetBreathingSchedule();
-
-  _glitch.active = false;
+  _glitch = Glitch{};
   scheduleNextGlitch();
 }
 
+EffectKind EffectsManager::activeEffect() const {
+  if (_breathing.active) return EffectKind::Breathing;
+  if (_candle.active) return EffectKind::Candle;
+  if (_glitch.active) return EffectKind::Glitch;
+  return EffectKind::None;
+}
+
+bool EffectsManager::isPanelUnderOverrideableMode(uint8_t panelIndex) const {
+  if (panelIndex >= _panelCount) return false;
+  if (_sunriseActive && _sunrisePanelActive[panelIndex]) return true;
+  if (_sunsetActive && _sunsetPanelActive[panelIndex]) return true;
+  return false;
+}
+
+bool EffectsManager::anyPanelUnderOverrideableMode() const {
+  if (_sunriseActive && anySunrisePanelActive()) return true;
+  if (_sunsetActive && anySunsetPanelActive()) return true;
+  return false;
+}
+
 void EffectsManager::update() {
-  if (_panels == nullptr) {
-    return;
-  }
+  if (_panels == nullptr) return;
 
   updateSunrise();
   updateSunset();
-  updateWave();
+  updateCascades();
 
-  if (!_breathing.active &&
-      millis() - _breathingLastMs >= _breathingIntervalMs) {
-    if (!startBreathingWave()) {
-      resetBreathingSchedule();
-    }
+  if (!_candle.active && !_breathing.active &&
+      hal::nowMs() - _autoEffectLastMs >= _autoEffectIntervalMs) {
+    startRandomAutoEffect();
   }
+
   updateBreathingWave();
+  updateCandleEffect();
   updateGlitch();
 }
 
 void EffectsManager::onManualOverride() {
   cancelTransientEffects();
-  if (_sunriseActive) {
-    stopSunrise();
+  cancelAllCascades();
+
+  bool notifyStatus = false;
+  if (cancelSunriseSilent()) {
+    if (_observer != nullptr) _observer->onSunriseStateChanged();
+    notifyStatus = true;
   }
-  _wave.active = false;
-  cancelSunset();
+  if (cancelSunsetSilent()) {
+    if (_observer != nullptr) _observer->onSunsetStateChanged();
+    notifyStatus = true;
+  }
+  if (notifyStatus && _observer != nullptr) {
+    _observer->onStatusChanged();
+  }
 }
 
 void EffectsManager::onManualOverrideForPanel(uint8_t panelIndex) {
   cancelTransientEffects();
-  if (_sunriseActive) {
-    stopSunrise();
+  if (panelIndex < _panelCount) {
+    _pending[panelIndex].active = false;
   }
-  _wave.active = false;
-  cancelSunsetPanel(panelIndex);
+
+  bool notifyStatus = false;
+  if (cancelSunrisePanelSilent(panelIndex)) {
+    if (_observer != nullptr) _observer->onSunriseStateChanged();
+    notifyStatus = true;
+  }
+  if (cancelSunsetPanelSilent(panelIndex)) {
+    if (_observer != nullptr) _observer->onSunsetStateChanged();
+    notifyStatus = true;
+  }
+  if (notifyStatus && _observer != nullptr) {
+    _observer->onStatusChanged();
+  }
 }
 
+// ---------------------------------------------------------------------------
+// Sunrise (symmetric 2-hour NVS-based ramp from 0% to saved panel setpoints)
+// ---------------------------------------------------------------------------
 bool EffectsManager::startSunrise() {
-  if (_panels == nullptr || _sunriseActive || _sunsetActive) {
+  if (_panels == nullptr || _panelCount == 0 || _sunriseActive ||
+      _sunsetActive) {
     return false;
   }
 
-  // The sunrise is allowed only from a completely dark shelf. A panel that is
-  // still fading down counts as not ready.
   for (uint8_t i = 0; i < _panelCount; ++i) {
     if (_panels[i].isOn() || _panels[i].isFading()) {
-      Serial.println("EFFECTS: sunrise rejected, panels are not off");
+      FLOWERS_LOGLN("EFFECTS: sunrise rejected, panels are not off");
       return false;
     }
   }
 
-  _wave.active = false;
+  cancelAllCascades();
   cancelTransientEffects();
+
   _sunriseActive = true;
-  _sunriseStartMs = millis();
-  for (bool& started : _sunriseStarted) {
-    started = false;
-  }
+  _sunriseStartMs = hal::nowMs();
+  _sunriseDurationMs = config.sunriseDurationMs();
+  _sunriseLastStepMs = _sunriseStartMs;
 
-  Serial.println("EFFECTS: sunrise started");
-
-  if (_network != nullptr) {
-    _network->setSunriseActive(true);
-    _network->setGlobalBrightnessPercent(100);
-
-    // The sunrise always runs at 100 % perceived brightness.
-    for (uint8_t i = 0; i < _panelCount; ++i) {
-      _panels[i].setBrightnessPercent(100.0f);
-      _network->publishPanelBrightness(_panels[i]);
+  // NVS setpoints stay the single source of truth: never overwritten to 100%.
+  for (uint8_t i = 0; i < _panelCount; ++i) {
+    _sunrisePanelActive[i] = true;
+    _sunriseTargetPercent[i] = _panels[i].brightnessPercent();
+    _panels[i].setEffectPercent(0.0f, true);
+    if (_observer != nullptr) {
+      _observer->onPanelStateChanged(_panels[i]);
     }
-    _network->publishGlobalBrightness();
-    _network->publishSunriseState();
-    _network->publishStatus();
   }
 
-  // Shelf 1 starts immediately; the remaining shelves are scheduled by
-  // updateSunrise() every kSunrisePanelIntervalMs.
-  updateSunrise();
+  FLOWERS_LOGF("EFFECTS: sunrise started, %u min\n",
+               static_cast<unsigned>(config.sunriseMinutes()));
+  if (_observer != nullptr) {
+    _observer->onGroupStatesMayHaveChanged();
+    _observer->onSunriseStateChanged();
+    _observer->onStatusChanged();
+  }
   return true;
 }
 
 void EffectsManager::stopSunrise() {
-  if (!_sunriseActive) {
-    return;
-  }
+  if (!_sunriseActive) return;
 
-  _sunriseActive = false;
-  Serial.println("EFFECTS: sunrise stopped");
-
-  if (_network != nullptr) {
-    _network->setSunriseActive(false);
-  }
+  cancelTransientEffects();
+  cancelSunriseSilent();
+  FLOWERS_LOGLN("EFFECTS: sunrise stopped");
 
   for (uint8_t i = 0; i < _panelCount; ++i) {
     _panels[i].setOn(false, config.fadeTimeSec());
-    if (_network != nullptr) {
-      _network->publishPanelState(_panels[i]);
+    if (_observer != nullptr) {
+      _observer->onPanelStateChanged(_panels[i]);
     }
   }
 
-  if (_network != nullptr) {
-    _network->publishGroupStates();
-    _network->publishSunriseState();
-    _network->publishStatus();
+  if (_observer != nullptr) {
+    _observer->onGroupStatesMayHaveChanged();
+    _observer->onSunriseStateChanged();
+    _observer->onStatusChanged();
   }
-}
-
-void EffectsManager::setFullLight(bool on) {
-  if (_panels == nullptr) {
-    return;
-  }
-
-  if (on && _sunriseActive) {
-    // The sunrise owns the shelf; do not interrupt it with a full ON cascade.
-    return;
-  }
-
-  if (_sunsetActive) {
-    cancelSunset();
-    if (!on) {
-      // An explicit full OFF is immediate and wins over the sunset.
-      turnAllPanelsOffImmediately();
-      return;
-    }
-  }
-
-  cancelTransientEffects();
-  if (!on) {
-    stopSunrise();
-  }
-
-  uint8_t sequence[cfg::kPanelCount];
-  for (uint8_t i = 0; i < _panelCount; ++i) {
-    sequence[i] = on ? i : static_cast<uint8_t>(_panelCount - 1 - i);
-  }
-  startWave(sequence, _panelCount, on);
-}
-
-void EffectsManager::setTopLight(bool on) {
-  if (_panels == nullptr) {
-    return;
-  }
-
-  // A top command always interrupts the sunrise (old firmware behaviour).
-  cancelTransientEffects();
-  stopSunrise();
-
-  bool topSunset = false;
-  if (_sunsetActive) {
-    for (uint8_t i = 2; i < _panelCount; ++i) {
-      if (_sunsetPanelActive[i]) {
-        topSunset = true;
-        break;
-      }
-    }
-  }
-
-  if (topSunset) {
-    // Remove the top panels from the sunset. The bottom pair keeps fading.
-    for (uint8_t i = 2; i < _panelCount; ++i) {
-      cancelSunsetPanel(i);
-    }
-    if (!on) {
-      // Explicit top OFF is immediate, not a normal cascade.
-      for (uint8_t i = 2; i < _panelCount; ++i) {
-        _panels[i].setOn(false, cfg::kSunsetQuickOffSec);
-        if (_network != nullptr) {
-          _network->publishPanelState(_panels[i]);
-        }
-      }
-      if (_network != nullptr) {
-        _network->publishGroupStates();
-        _network->publishStatus();
-      }
-      return;
-    }
-  }
-
-  uint8_t sequence[cfg::kPanelCount];
-  uint8_t count = 0;
-  if (on) {
-    for (uint8_t i = 2; i < _panelCount; ++i) {
-      sequence[count++] = i;
-    }
-  } else {
-    for (uint8_t i = _panelCount; i > 2; --i) {
-      sequence[count++] = static_cast<uint8_t>(i - 1);
-    }
-  }
-  startWave(sequence, count, on);
-}
-
-void EffectsManager::setBottomLight(bool on) {
-  if (_panels == nullptr) {
-    return;
-  }
-
-  cancelTransientEffects();
-  stopSunrise();
-
-  const uint8_t bottomCount = (_panelCount < 2) ? _panelCount : 2;
-  bool bottomSunset = false;
-  if (_sunsetActive) {
-    for (uint8_t i = 0; i < bottomCount; ++i) {
-      if (_sunsetPanelActive[i]) {
-        bottomSunset = true;
-        break;
-      }
-    }
-  }
-
-  if (bottomSunset) {
-    // Remove the bottom pair from the sunset. The top panels keep fading.
-    for (uint8_t i = 0; i < bottomCount; ++i) {
-      cancelSunsetPanel(i);
-    }
-    if (!on) {
-      for (uint8_t i = 0; i < bottomCount; ++i) {
-        _panels[i].setOn(false, cfg::kSunsetQuickOffSec);
-        if (_network != nullptr) {
-          _network->publishPanelState(_panels[i]);
-        }
-      }
-      if (_network != nullptr) {
-        _network->publishGroupStates();
-        _network->publishStatus();
-      }
-      return;
-    }
-  }
-
-  uint8_t sequence[cfg::kPanelCount];
-  uint8_t count = 0;
-  if (on) {
-    for (uint8_t i = 0; i < bottomCount; ++i) {
-      sequence[count++] = i;
-    }
-  } else {
-    for (uint8_t i = bottomCount; i > 0; --i) {
-      sequence[count++] = static_cast<uint8_t>(i - 1);
-    }
-  }
-  startWave(sequence, count, on);
-}
-
-void EffectsManager::startWave(const uint8_t* sequence, uint8_t count,
-                               bool turnOn) {
-  if (_panels == nullptr || sequence == nullptr || count == 0) {
-    return;
-  }
-  if (count > _panelCount) {
-    count = _panelCount;
-  }
-
-  _wave.active = true;
-  _wave.count = count;
-  _wave.index = 0;
-  _wave.turnOn = turnOn;
-  _wave.lastStepMs = millis();
-  for (uint8_t i = 0; i < count; ++i) {
-    _wave.sequence[i] = sequence[i];
-  }
-
-  // First shelf reacts immediately, the rest follow at waveIntervalSec.
-  stepWave();
-}
-
-void EffectsManager::stepWave() {
-  if (!_wave.active) {
-    return;
-  }
-  if (_wave.index >= _wave.count) {
-    _wave.active = false;
-    return;
-  }
-
-  const uint8_t panelIndex = _wave.sequence[_wave.index++];
-  if (panelIndex >= _panelCount) {
-    _wave.active = false;
-    return;
-  }
-
-  LedPanel& panel = _panels[panelIndex];
-  panel.setOn(_wave.turnOn, config.fadeTimeSec());
-
-  if (_network != nullptr) {
-    _network->publishPanelState(panel);
-    _network->publishGroupStates();
-  }
-
-  if (_wave.index >= _wave.count) {
-    _wave.active = false;
-  }
-}
-
-void EffectsManager::updateWave() {
-  if (!_wave.active) {
-    return;
-  }
-
-  const unsigned long intervalMs =
-      static_cast<unsigned long>(config.waveIntervalSec() * 1000.0f);
-  if (millis() - _wave.lastStepMs < intervalMs) {
-    return;
-  }
-
-  _wave.lastStepMs = millis();
-  stepWave();
 }
 
 void EffectsManager::updateSunrise() {
-  if (!_sunriseActive) {
+  if (!_sunriseActive) return;
+
+  if (!anySunrisePanelActive()) {
+    if (cancelSunriseSilent() && _observer != nullptr) {
+      _observer->onSunriseStateChanged();
+      _observer->onStatusChanged();
+    }
     return;
   }
 
-  const unsigned long elapsed = millis() - _sunriseStartMs;
-  bool startedAny = false;
+  const uint32_t now = hal::nowMs();
+  const uint32_t elapsed = now - _sunriseStartMs;
 
+  if (elapsed >= _sunriseDurationMs) {
+    finishSunrise();
+    return;
+  }
+
+  if (now - _sunriseLastStepMs < cfg::kSunStepMs) return;
+  _sunriseLastStepMs = now;
+
+  const float progress =
+      static_cast<float>(elapsed) / static_cast<float>(_sunriseDurationMs);
   for (uint8_t i = 0; i < _panelCount; ++i) {
-    if (_sunriseStarted[i]) {
-      continue;
-    }
-    const unsigned long threshold =
-        static_cast<unsigned long>(i) * cfg::kSunrisePanelIntervalMs;
-    if (elapsed < threshold) {
-      continue;
-    }
-
-    _sunriseStarted[i] = true;
-    _panels[i].setOn(true, cfg::kSunriseFadeSec);
-    startedAny = true;
-
-    if (_network != nullptr) {
-      _network->publishPanelState(_panels[i]);
-    }
-  }
-
-  if (startedAny && _network != nullptr) {
-    _network->publishGroupStates();
-  }
-
-  // 4 x 120 s between starts + 360 s fade = 840 s (14 minutes).
-  if (elapsed >= cfg::kSunriseDurationMs) {
-    _sunriseActive = false;
-    Serial.println("EFFECTS: sunrise complete");
-
-    if (_network != nullptr) {
-      _network->setSunriseActive(false);
-      _network->publishSunriseState();
-      _network->publishStatus();
-    }
+    if (!_sunrisePanelActive[i]) continue;
+    _panels[i].setEffectPercent(_sunriseTargetPercent[i] * progress, true);
   }
 }
 
+void EffectsManager::finishSunrise() {
+  if (!_sunriseActive) return;
+
+  for (uint8_t i = 0; i < _panelCount; ++i) {
+    if (!_sunrisePanelActive[i]) continue;
+    _panels[i].setEffectPercent(_sunriseTargetPercent[i], true);
+    _sunrisePanelActive[i] = false;
+  }
+
+  _sunriseActive = false;
+  FLOWERS_LOGLN("EFFECTS: sunrise complete");
+  if (_observer != nullptr) {
+    _observer->onSunriseStateChanged();
+    _observer->onStatusChanged();
+  }
+}
+
+bool EffectsManager::cancelSunriseSilent() {
+  if (!_sunriseActive) return false;
+  _sunriseActive = false;
+  for (bool& active : _sunrisePanelActive) active = false;
+  return true;
+}
+
+bool EffectsManager::cancelSunrisePanelSilent(uint8_t panelIndex) {
+  if (!_sunriseActive || panelIndex >= _panelCount ||
+      !_sunrisePanelActive[panelIndex]) {
+    return false;
+  }
+  _sunrisePanelActive[panelIndex] = false;
+  if (!anySunrisePanelActive()) {
+    _sunriseActive = false;
+    FLOWERS_LOGLN("EFFECTS: sunrise stopped, no active panels left");
+    return true;
+  }
+  return false;
+}
+
+bool EffectsManager::anySunrisePanelActive() const {
+  for (uint8_t i = 0; i < _panelCount; ++i) {
+    if (_sunrisePanelActive[i]) return true;
+  }
+  return false;
+}
+
+// ---------------------------------------------------------------------------
+// Sunset (2-hour NVS-preserving fade from current perceived level to 0%)
+// ---------------------------------------------------------------------------
 bool EffectsManager::startSunset() {
   if (_panels == nullptr || _panelCount == 0 || _sunsetActive ||
       _sunriseActive) {
@@ -405,283 +342,543 @@ bool EffectsManager::startSunset() {
 
   uint8_t activeCount = 0;
   for (uint8_t i = 0; i < _panelCount; ++i) {
-    if (_panels[i].isOn()) {
-      ++activeCount;
-    }
+    if (_panels[i].isOn()) ++activeCount;
   }
   if (activeCount == 0) {
-    Serial.println("EFFECTS: sunset rejected, no panels are on");
+    FLOWERS_LOGLN("EFFECTS: sunset rejected, no panels are on");
     return false;
   }
 
-  _wave.active = false;
+  cancelAllCascades();
   cancelTransientEffects();
 
   _sunsetActive = true;
-  _sunsetStartMs = millis();
+  _sunsetStartMs = hal::nowMs();
+  _sunsetDurationMs = config.sunsetDurationMs();
   _sunsetLastStepMs = _sunsetStartMs;
 
   for (uint8_t i = 0; i < _panelCount; ++i) {
     const bool active = _panels[i].isOn();
     _sunsetPanelActive[i] = active;
-    // The setpoint is the user-visible brightness shown in HA. Fading from it
-    // is stable even if a short effect was running at 22:00.
-    _sunsetStartPercent[i] =
-        active ? _panels[i].brightnessPercent() : 0.0f;
     if (active) {
-      _panels[i].setSunsetPercent(_sunsetStartPercent[i]);
+      const float current = _panels[i].currentPercent();
+      _sunsetStartPercent[i] =
+          (current > 0.5f) ? current : _panels[i].brightnessPercent();
+      _panels[i].setEffectPercent(_sunsetStartPercent[i], true);
+    } else {
+      _sunsetStartPercent[i] = 0.0f;
     }
   }
 
-  Serial.printf("EFFECTS: sunset started, %u panel(s), 2 hours\n",
-                static_cast<unsigned>(activeCount));
-  if (_network != nullptr) {
-    _network->setSunsetActive(true);
-    _network->publishSunsetState();
-    _network->publishStatus();
+  FLOWERS_LOGF("EFFECTS: sunset started, %u panel(s), %u min\n",
+               static_cast<unsigned>(activeCount),
+               static_cast<unsigned>(config.sunsetMinutes()));
+  if (_observer != nullptr) {
+    _observer->onSunsetStateChanged();
+    _observer->onStatusChanged();
   }
   return true;
 }
 
 void EffectsManager::stopSunset() {
-  // Without an active sunset this is just a normal full-shelf OFF.
   if (!_sunsetActive) {
     setFullLight(false);
     return;
   }
 
-  cancelSunset();
-  turnAllPanelsOffImmediately();
+  cancelAllCascades();
+  cancelTransientEffects();
+  cancelSunsetSilent();
+
+  uint8_t all[cfg::kPanelCount];
+  for (uint8_t i = 0; i < _panelCount; ++i) all[i] = i;
+  turnPanelsOffQuick(all, _panelCount);
+
+  if (_observer != nullptr) {
+    _observer->onSunsetStateChanged();
+    _observer->onGroupStatesMayHaveChanged();
+    _observer->onStatusChanged();
+  }
 }
 
 void EffectsManager::updateSunset() {
-  if (!_sunsetActive) {
-    return;
-  }
+  if (!_sunsetActive) return;
 
   if (!anySunsetPanelActive()) {
-    cancelSunset();
+    if (cancelSunsetSilent() && _observer != nullptr) {
+      _observer->onSunsetStateChanged();
+      _observer->onStatusChanged();
+    }
     return;
   }
 
-  const unsigned long now = millis();
-  const unsigned long elapsed = now - _sunsetStartMs;
+  const uint32_t now = hal::nowMs();
+  const uint32_t elapsed = now - _sunsetStartMs;
 
-  if (elapsed >= cfg::kSunsetDurationMs) {
+  if (elapsed >= _sunsetDurationMs) {
     finishSunset();
     return;
   }
 
-  if (now - _sunsetLastStepMs < cfg::kSunsetStepMs) {
-    return;
-  }
+  if (now - _sunsetLastStepMs < cfg::kSunStepMs) return;
   _sunsetLastStepMs = now;
 
   const float progress =
-      static_cast<float>(elapsed) / static_cast<float>(cfg::kSunsetDurationMs);
+      static_cast<float>(elapsed) / static_cast<float>(_sunsetDurationMs);
   for (uint8_t i = 0; i < _panelCount; ++i) {
-    if (!_sunsetPanelActive[i]) {
-      continue;
-    }
-    _panels[i].setSunsetPercent(_sunsetStartPercent[i] * (1.0f - progress));
+    if (!_sunsetPanelActive[i]) continue;
+    _panels[i].setEffectPercent(_sunsetStartPercent[i] * (1.0f - progress),
+                                true);
   }
 }
 
 void EffectsManager::finishSunset() {
-  if (!_sunsetActive) {
-    return;
-  }
+  if (!_sunsetActive) return;
 
   for (uint8_t i = 0; i < _panelCount; ++i) {
-    if (!_sunsetPanelActive[i]) {
-      continue;
-    }
-    _panels[i].finishSunset();
+    if (!_sunsetPanelActive[i]) continue;
+    _panels[i].finishEffectOff();
     _sunsetPanelActive[i] = false;
-    if (_network != nullptr) {
-      _network->publishPanelState(_panels[i]);
+    if (_observer != nullptr) {
+      _observer->onPanelStateChanged(_panels[i]);
     }
   }
 
   _sunsetActive = false;
-  Serial.println("EFFECTS: sunset complete, panels off");
-  if (_network != nullptr) {
-    _network->setSunsetActive(false);
-    _network->publishSunsetState();
-    _network->publishGroupStates();
-    _network->publishStatus();
+  FLOWERS_LOGLN("EFFECTS: sunset complete, panels off");
+  if (_observer != nullptr) {
+    _observer->onSunsetStateChanged();
+    _observer->onGroupStatesMayHaveChanged();
+    _observer->onStatusChanged();
   }
 }
 
-void EffectsManager::cancelSunset() {
-  if (!_sunsetActive) {
-    return;
-  }
-
+bool EffectsManager::cancelSunsetSilent() {
+  if (!_sunsetActive) return false;
   _sunsetActive = false;
-  for (bool& active : _sunsetPanelActive) {
-    active = false;
-  }
-  Serial.println("EFFECTS: sunset cancelled");
-  if (_network != nullptr) {
-    _network->setSunsetActive(false);
-    _network->publishSunsetState();
-    _network->publishStatus();
-  }
+  for (bool& active : _sunsetPanelActive) active = false;
+  FLOWERS_LOGLN("EFFECTS: sunset cancelled");
+  return true;
 }
 
-void EffectsManager::cancelSunsetPanel(uint8_t panelIndex) {
+bool EffectsManager::cancelSunsetPanelSilent(uint8_t panelIndex) {
   if (!_sunsetActive || panelIndex >= _panelCount ||
       !_sunsetPanelActive[panelIndex]) {
-    return;
+    return false;
   }
-
   _sunsetPanelActive[panelIndex] = false;
   if (!anySunsetPanelActive()) {
     _sunsetActive = false;
-    Serial.println("EFFECTS: sunset stopped, no active panels left");
-    if (_network != nullptr) {
-      _network->setSunsetActive(false);
-      _network->publishSunsetState();
-      _network->publishStatus();
-    }
-  }
-}
-
-bool EffectsManager::anySunsetPanelActive() const {
-  for (bool active : _sunsetPanelActive) {
-    if (active) return true;
+    FLOWERS_LOGLN("EFFECTS: sunset stopped, no active panels left");
+    return true;
   }
   return false;
 }
 
-void EffectsManager::turnAllPanelsOffImmediately() {
-  _wave.active = false;
-  cancelTransientEffects();
+bool EffectsManager::anySunsetPanelActive() const {
   for (uint8_t i = 0; i < _panelCount; ++i) {
-    _panels[i].setOn(false, cfg::kSunsetQuickOffSec);
-    if (_network != nullptr) {
-      _network->publishPanelState(_panels[i]);
-    }
+    if (_sunsetPanelActive[i]) return true;
   }
-  if (_network != nullptr) {
-    _network->publishGroupStates();
-    _network->publishStatus();
+  return false;
+}
+
+// ---------------------------------------------------------------------------
+// Group commands (full / top / bottom) with per-panel cascades & anti-echo
+// ---------------------------------------------------------------------------
+void EffectsManager::turnPanelsOffQuick(const uint8_t* indices, uint8_t count) {
+  for (uint8_t k = 0; k < count; ++k) {
+    const uint8_t i = indices[k];
+    if (i >= _panelCount) continue;
+    _pending[i].active = false;
+    _panels[i].setOn(false, cfg::kSunsetQuickOffSec);
+    if (_observer != nullptr) {
+      _observer->onPanelStateChanged(_panels[i]);
+    }
   }
 }
 
-bool EffectsManager::startBreathingWave() {
-  if (_panels == nullptr || _panelCount == 0 || _breathing.active ||
-      _sunriseActive || _sunsetActive || _wave.active || _glitch.active) {
-    return false;
+void EffectsManager::setFullLight(bool on) {
+  if (_panels == nullptr || _panelCount == 0) return;
+
+  uint8_t sequence[cfg::kPanelCount];
+  for (uint8_t i = 0; i < _panelCount; ++i) {
+    sequence[i] = on ? i : static_cast<uint8_t>(_panelCount - 1 - i);
   }
 
-  for (uint8_t i = 0; i < _panelCount; ++i) {
-    if (!_panels[i].isOn()) {
-      return false;
+  const bool hadSunrise = _sunriseActive;
+  const bool hadSunset = _sunsetActive;
+
+  if (!hadSunrise && !hadSunset &&
+      groupMatchesTarget(sequence, _panelCount, on)) {
+    return;
+  }
+
+  cancelTransientEffects();
+
+  const bool leftSunrise = cancelSunriseSilent();
+  const bool leftSunset = cancelSunsetSilent();
+
+  if (!on && (hadSunset || hadSunrise)) {
+    cancelAllCascades();
+    uint8_t all[cfg::kPanelCount];
+    for (uint8_t i = 0; i < _panelCount; ++i) all[i] = i;
+    turnPanelsOffQuick(all, _panelCount);
+    if (_observer != nullptr) {
+      if (leftSunrise) _observer->onSunriseStateChanged();
+      if (leftSunset) _observer->onSunsetStateChanged();
+      _observer->onGroupStatesMayHaveChanged();
+      _observer->onStatusChanged();
+    }
+    return;
+  }
+
+  if (_observer != nullptr) {
+    if (leftSunrise) _observer->onSunriseStateChanged();
+    if (leftSunset) _observer->onSunsetStateChanged();
+  }
+
+  scheduleCascade(sequence, _panelCount, on);
+  if ((leftSunrise || leftSunset) && _observer != nullptr) {
+    _observer->onStatusChanged();
+  }
+}
+
+void EffectsManager::setTopLight(bool on) {
+  if (_panels == nullptr || _panelCount <= 2) return;
+
+  uint8_t sequence[cfg::kPanelCount];
+  uint8_t count = 0;
+  if (on) {
+    for (uint8_t i = 2; i < _panelCount; ++i) sequence[count++] = i;
+  } else {
+    for (uint8_t i = _panelCount; i > 2; --i) {
+      sequence[count++] = static_cast<uint8_t>(i - 1);
     }
   }
 
-  const bool up = random(0, 2) != 0;
-  _breathing.count = _panelCount;
-  _breathing.index = 0;
+  bool topInSunMode = false;
+  for (uint8_t i = 2; i < _panelCount; ++i) {
+    if ((_sunriseActive && _sunrisePanelActive[i]) ||
+        (_sunsetActive && _sunsetPanelActive[i])) {
+      topInSunMode = true;
+      break;
+    }
+  }
+
+  if (!topInSunMode && groupMatchesTarget(sequence, count, on)) {
+    return;
+  }
+
+  cancelTransientEffects();
+
+  bool sunriseEnded = false;
+  bool sunsetEnded = false;
+  for (uint8_t i = 2; i < _panelCount; ++i) {
+    if (cancelSunrisePanelSilent(i)) sunriseEnded = true;
+    if (cancelSunsetPanelSilent(i)) sunsetEnded = true;
+  }
+
+  if (topInSunMode && !on) {
+    turnPanelsOffQuick(sequence, count);
+    if (_observer != nullptr) {
+      if (sunriseEnded) _observer->onSunriseStateChanged();
+      if (sunsetEnded) _observer->onSunsetStateChanged();
+      _observer->onGroupStatesMayHaveChanged();
+      _observer->onStatusChanged();
+    }
+    return;
+  }
+
+  if (_observer != nullptr) {
+    if (sunriseEnded) _observer->onSunriseStateChanged();
+    if (sunsetEnded) _observer->onSunsetStateChanged();
+  }
+
+  scheduleCascade(sequence, count, on);
+  if ((sunriseEnded || sunsetEnded) && _observer != nullptr) {
+    _observer->onStatusChanged();
+  }
+}
+
+void EffectsManager::setBottomLight(bool on) {
+  if (_panels == nullptr || _panelCount == 0) return;
+
+  const uint8_t bottomCount = (_panelCount < 2) ? _panelCount : 2;
+  uint8_t sequence[cfg::kPanelCount];
+  uint8_t count = 0;
+  if (on) {
+    for (uint8_t i = 0; i < bottomCount; ++i) sequence[count++] = i;
+  } else {
+    for (uint8_t i = bottomCount; i > 0; --i) {
+      sequence[count++] = static_cast<uint8_t>(i - 1);
+    }
+  }
+
+  bool bottomInSunMode = false;
+  for (uint8_t i = 0; i < bottomCount; ++i) {
+    if ((_sunriseActive && _sunrisePanelActive[i]) ||
+        (_sunsetActive && _sunsetPanelActive[i])) {
+      bottomInSunMode = true;
+      break;
+    }
+  }
+
+  if (!bottomInSunMode && groupMatchesTarget(sequence, count, on)) {
+    return;
+  }
+
+  cancelTransientEffects();
+
+  bool sunriseEnded = false;
+  bool sunsetEnded = false;
+  for (uint8_t i = 0; i < bottomCount; ++i) {
+    if (cancelSunrisePanelSilent(i)) sunriseEnded = true;
+    if (cancelSunsetPanelSilent(i)) sunsetEnded = true;
+  }
+
+  if (bottomInSunMode && !on) {
+    turnPanelsOffQuick(sequence, count);
+    if (_observer != nullptr) {
+      if (sunriseEnded) _observer->onSunriseStateChanged();
+      if (sunsetEnded) _observer->onSunsetStateChanged();
+      _observer->onGroupStatesMayHaveChanged();
+      _observer->onStatusChanged();
+    }
+    return;
+  }
+
+  if (_observer != nullptr) {
+    if (sunriseEnded) _observer->onSunriseStateChanged();
+    if (sunsetEnded) _observer->onSunsetStateChanged();
+  }
+
+  scheduleCascade(sequence, count, on);
+  if ((sunriseEnded || sunsetEnded) && _observer != nullptr) {
+    _observer->onStatusChanged();
+  }
+}
+
+void EffectsManager::scheduleCascade(const uint8_t* sequence, uint8_t count,
+                                     bool turnOn) {
+  if (_panels == nullptr || sequence == nullptr || count == 0) return;
+
+  const uint32_t now = hal::nowMs();
+  const uint32_t intervalMs =
+      static_cast<uint32_t>(std::lroundf(config.waveIntervalSec() * 1000.0f));
+
+  for (uint8_t step = 0; step < count; ++step) {
+    const uint8_t idx = sequence[step];
+    if (idx >= _panelCount) continue;
+
+    if (step == 0 || intervalMs == 0) {
+      _pending[idx].active = false;
+      _panels[idx].setOn(turnOn, config.fadeTimeSec());
+      if (_observer != nullptr) {
+        _observer->onPanelStateChanged(_panels[idx]);
+      }
+    } else {
+      _pending[idx].active = true;
+      _pending[idx].turnOn = turnOn;
+      _pending[idx].executeAtMs = now + step * intervalMs;
+    }
+  }
+
+  if (_observer != nullptr) {
+    _observer->onGroupStatesMayHaveChanged();
+  }
+}
+
+void EffectsManager::updateCascades() {
+  const uint32_t now = hal::nowMs();
+  bool anyExecuted = false;
+
   for (uint8_t i = 0; i < _panelCount; ++i) {
-    _breathing.sequence[i] =
-        up ? i : static_cast<uint8_t>(_panelCount - 1 - i);
+    if (!_pending[i].active) continue;
+    if (static_cast<int32_t>(now - _pending[i].executeAtMs) < 0) continue;
+
+    _pending[i].active = false;
+    _panels[i].setOn(_pending[i].turnOn, config.fadeTimeSec());
+    anyExecuted = true;
+    if (_observer != nullptr) {
+      _observer->onPanelStateChanged(_panels[i]);
+    }
   }
+
+  if (anyExecuted && _observer != nullptr) {
+    _observer->onGroupStatesMayHaveChanged();
+  }
+}
+
+void EffectsManager::cancelAllCascades() {
+  for (uint8_t i = 0; i < cfg::kPanelCount; ++i) {
+    _pending[i].active = false;
+  }
+}
+
+bool EffectsManager::anyCascadeActive() const {
+  for (uint8_t i = 0; i < _panelCount; ++i) {
+    if (_pending[i].active) return true;
+  }
+  return false;
+}
+
+bool EffectsManager::groupMatchesTarget(const uint8_t* sequence, uint8_t count,
+                                        bool turnOn) const {
+  for (uint8_t k = 0; k < count; ++k) {
+    const uint8_t idx = sequence[k];
+    if (idx >= _panelCount) continue;
+    if (_pending[idx].active && _pending[idx].turnOn != turnOn) return false;
+    if (!_pending[idx].active && _panels[idx].isOn() != turnOn) return false;
+  }
+  return true;
+}
+
+// ---------------------------------------------------------------------------
+// Effects: Breathing (with configurable floor +/-5%), Candle & Glitch
+// ---------------------------------------------------------------------------
+bool EffectsManager::startEffect(EffectKind kind) {
+  if (_panels == nullptr || _panelCount == 0) return false;
+
+  if (kind == EffectKind::None) {
+    stopActiveEffect();
+    return true;
+  }
+
+  if (_sunriseActive || _sunsetActive || anyCascadeActive()) {
+    return false;
+  }
+
+  cancelTransientEffects();
+
+  switch (kind) {
+    case EffectKind::Breathing:
+      return startBreathingWaveInternal(false);
+    case EffectKind::Candle:
+      return startCandleEffect(false);
+    case EffectKind::Glitch:
+      return triggerGlitchNow();
+    case EffectKind::None:
+    default:
+      return false;
+  }
+}
+
+void EffectsManager::stopActiveEffect() { cancelTransientEffects(); }
+
+bool EffectsManager::startBreathingWave() {
+  return startBreathingWaveInternal(true);
+}
+
+void EffectsManager::stopBreathingWave() {
+  if (_breathing.active) {
+    cancelBreathingWave();
+  } else if (_candle.active) {
+    finishCandleEffect(true);
+  }
+}
+
+bool EffectsManager::startBreathingWaveInternal(bool requireAllOn) {
+  if (_panels == nullptr || _panelCount == 0 || _breathing.active ||
+      _candle.active || _sunriseActive || _sunsetActive || anyCascadeActive() ||
+      _glitch.active) {
+    return false;
+  }
+
+  uint8_t lit[cfg::kPanelCount];
+  uint8_t litCount = 0;
+  for (uint8_t i = 0; i < _panelCount; ++i) {
+    if (_panels[i].isOn()) {
+      lit[litCount++] = i;
+    } else if (requireAllOn) {
+      return false;
+    }
+  }
+  if (litCount == 0) return false;
+
+  const bool up = hal::randomRange(0, 2) != 0;
+  _breathing.count = litCount;
+  _breathing.index = 0;
+  for (uint8_t i = 0; i < litCount; ++i) {
+    _breathing.sequence[i] = up ? lit[i] : lit[litCount - 1 - i];
+  }
+  _breathing.floorPercent = rollWaveFloorPercent();
   _breathing.active = true;
-  _breathing.lastStepMs = millis();
-  resetBreathingSchedule();
+  _breathing.lastStepMs = hal::nowMs();
+  resetAutoEffectSchedule();
 
-  if (_network != nullptr) {
-    _network->setStartWaveActive(true);
-    _network->publishStartWaveState();
+  if (_observer != nullptr) {
+    _observer->onStartWaveStateChanged();
+    _observer->onEffectStateChanged();
   }
-  Serial.println("EFFECTS: breathing wave started");
+  FLOWERS_LOGF("EFFECTS: breathing wave started (floor=%.0f%%)\n",
+               _breathing.floorPercent);
 
-  // First shelf reacts immediately, the rest follow at waveIntervalSec.
   stepBreathingWave();
   return _breathing.active;
 }
 
 void EffectsManager::stepBreathingWave() {
-  if (!_breathing.active) {
-    return;
-  }
-  if (_breathing.index >= _breathing.count) {
-    return;
-  }
+  if (!_breathing.active || _breathing.index >= _breathing.count) return;
 
   const uint8_t panelIndex = _breathing.sequence[_breathing.index++];
   if (panelIndex >= _panelCount || !_panels[panelIndex].isOn() ||
-      !_panels[panelIndex].startBreathing(2.0f)) {
+      !_panels[panelIndex].startBreathing(cfg::kBreathHalfDurationSec,
+                                          _breathing.floorPercent)) {
     cancelBreathingWave();
     return;
   }
 
-  _breathing.lastStepMs = millis();
+  _breathing.lastStepMs = hal::nowMs();
 }
 
 void EffectsManager::updateBreathingWave() {
-  if (!_breathing.active) {
-    return;
-  }
+  if (!_breathing.active) return;
 
-  if (_sunriseActive || _sunsetActive || _wave.active) {
+  if (_sunriseActive || _sunsetActive || anyCascadeActive()) {
     cancelBreathingWave();
     return;
   }
 
-  for (uint8_t i = 0; i < _panelCount; ++i) {
-    if (!_panels[i].isOn()) {
+  for (uint8_t i = 0; i < _breathing.count; ++i) {
+    if (!_panels[_breathing.sequence[i]].isOn()) {
       cancelBreathingWave();
       return;
     }
   }
 
   if (_breathing.index < _breathing.count) {
-    const unsigned long intervalMs =
-        static_cast<unsigned long>(config.waveIntervalSec() * 1000.0f);
-    if (millis() - _breathing.lastStepMs >= intervalMs) {
+    const uint32_t intervalMs =
+        static_cast<uint32_t>(std::lroundf(config.waveIntervalSec() * 1000.0f));
+    if (hal::nowMs() - _breathing.lastStepMs >= intervalMs) {
       stepBreathingWave();
     }
     return;
   }
 
-  bool anyBreathing = false;
   for (uint8_t i = 0; i < _panelCount; ++i) {
-    if (_panels[i].isBreathing()) {
-      anyBreathing = true;
-      break;
-    }
+    if (_panels[i].isBreathing()) return;
   }
 
-  if (!anyBreathing) {
-    finishBreathingWave();
-  }
+  finishBreathingWave();
 }
 
 void EffectsManager::finishBreathingWave() {
-  if (!_breathing.active) {
-    return;
-  }
+  if (!_breathing.active) return;
 
   _breathing.active = false;
   _breathing.index = 0;
   _breathing.count = 0;
-  resetBreathingSchedule();
+  resetAutoEffectSchedule();
 
-  if (_network != nullptr) {
-    _network->setStartWaveActive(false);
-    _network->publishStartWaveState();
+  if (_observer != nullptr) {
+    _observer->onStartWaveStateChanged();
+    _observer->onEffectStateChanged();
   }
-  Serial.println("EFFECTS: breathing wave finished");
+  FLOWERS_LOGLN("EFFECTS: breathing wave finished");
 }
 
 void EffectsManager::cancelBreathingWave() {
-  if (!_breathing.active) {
-    return;
-  }
+  if (!_breathing.active) return;
 
   _breathing.active = false;
   _breathing.index = 0;
@@ -689,104 +886,249 @@ void EffectsManager::cancelBreathingWave() {
   for (uint8_t i = 0; i < _panelCount; ++i) {
     _panels[i].cancelBreathing();
   }
-  resetBreathingSchedule();
+  resetAutoEffectSchedule();
 
-  if (_network != nullptr) {
-    _network->setStartWaveActive(false);
-    _network->publishStartWaveState();
+  if (_observer != nullptr) {
+    _observer->onStartWaveStateChanged();
+    _observer->onEffectStateChanged();
   }
-  Serial.println("EFFECTS: breathing wave cancelled");
+  FLOWERS_LOGLN("EFFECTS: breathing wave cancelled");
+}
+
+bool EffectsManager::startCandleEffect(bool requireAllOn) {
+  if (_panels == nullptr || _panelCount == 0 || _candle.active ||
+      _breathing.active || _sunriseActive || _sunsetActive ||
+      anyCascadeActive() || _glitch.active) {
+    return false;
+  }
+
+  uint8_t litCount = 0;
+  for (uint8_t i = 0; i < _panelCount; ++i) {
+    if (_panels[i].isOn() && !_panels[i].isFading()) {
+      _candle.panelActive[i] = true;
+      _candle.basePercent[i] = _panels[i].brightnessPercent();
+      ++litCount;
+    } else {
+      if (requireAllOn) return false;
+      _candle.panelActive[i] = false;
+      _candle.basePercent[i] = 0.0f;
+    }
+  }
+  if (litCount == 0) return false;
+
+  const uint32_t now = hal::nowMs();
+  _candle.active = true;
+  _candle.startMs = now;
+  _candle.durationMs = kCandleTotalMs;
+  _candle.lastFrameMs = now - kCandleFrameMs;
+  resetAutoEffectSchedule();
+
+  FLOWERS_LOGLN("EFFECTS: candle started (20 s)");
+  if (_observer != nullptr) {
+    _observer->onEffectStateChanged();
+  }
+  return true;
+}
+
+void EffectsManager::updateCandleEffect() {
+  if (!_candle.active) return;
+
+  if (_sunriseActive || _sunsetActive || anyCascadeActive()) {
+    finishCandleEffect(false);
+    return;
+  }
+
+  const uint32_t now = hal::nowMs();
+  const uint32_t elapsed = now - _candle.startMs;
+
+  if (elapsed >= _candle.durationMs) {
+    finishCandleEffect(false);
+    return;
+  }
+
+  if (now - _candle.lastFrameMs < kCandleFrameMs) return;
+  _candle.lastFrameMs = now;
+
+  const float tSec = static_cast<float>(elapsed) / 1000.0f;
+  const float env =
+      trapezoidEnvelope(elapsed, _candle.durationMs, kCandleRampMs);
+
+  for (uint8_t i = 0; i < _panelCount; ++i) {
+    if (!_candle.panelActive[i]) continue;
+    if (!_panels[i].isOn()) {
+      _candle.panelActive[i] = false;
+      continue;
+    }
+
+    const float base = _candle.basePercent[i];
+    const float fi = static_cast<float>(i);
+    const float wave = 0.50f * std::sin(tSec * 2.1f + fi * 1.7f) +
+                       0.30f * std::sin(tSec * 4.7f + fi * 3.1f) +
+                       0.20f * std::sin(tSec * 8.3f + fi * 0.9f);
+    float outPercent = base * (1.0f + 0.16f * env * wave);
+    if (outPercent < 1.0f) outPercent = 1.0f;
+    if (outPercent > 100.0f) outPercent = 100.0f;
+    _panels[i].setEffectPercent(outPercent, true);
+  }
+}
+
+void EffectsManager::finishCandleEffect(bool restoreSmoothly) {
+  if (!_candle.active) return;
+
+  _candle.active = false;
+  for (uint8_t i = 0; i < _panelCount; ++i) {
+    if (!_candle.panelActive[i]) continue;
+    _candle.panelActive[i] = false;
+    if (_panels[i].isOn()) {
+      if (restoreSmoothly) {
+        _panels[i].setOn(true, config.fadeTimeSec());
+      } else {
+        _panels[i].setEffectPercent(_panels[i].brightnessPercent(), true);
+      }
+    }
+  }
+
+  resetAutoEffectSchedule();
+  FLOWERS_LOGLN("EFFECTS: candle ended");
+  if (_observer != nullptr) {
+    _observer->onEffectStateChanged();
+  }
+}
+
+void EffectsManager::startRandomAutoEffect() {
+  if (!config.breathingEnabled()) {
+    resetAutoEffectSchedule();
+    return;
+  }
+
+  if (_sunriseActive || _sunsetActive || anyCascadeActive() || _glitch.active) {
+    resetAutoEffectSchedule();
+    return;
+  }
+
+  // Randomly mix Breathing wave and Candle flicker (50/50) every 8-10 minutes.
+  const bool runCandle = hal::randomRange(0, 2) != 0;
+  const bool started =
+      runCandle ? startCandleEffect(true) : startBreathingWaveInternal(true);
+  if (!started) {
+    resetAutoEffectSchedule();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Glitch (periodic 3-4 min electrical flicker, independent of brightness)
+// ---------------------------------------------------------------------------
+bool EffectsManager::triggerGlitchNow() {
+  if (_panels == nullptr || _panelCount == 0 || _glitch.active ||
+      _sunriseActive || _sunsetActive || anyCascadeActive() ||
+      _breathing.active || _candle.active) {
+    return false;
+  }
+
+  uint8_t candidates[cfg::kPanelCount];
+  uint8_t count = 0;
+  for (uint8_t i = 0; i < _panelCount; ++i) {
+    if (_panels[i].isOn() && !_panels[i].isFading()) {
+      candidates[count++] = i;
+    }
+  }
+  if (count == 0) return false;
+
+  const uint32_t now = hal::nowMs();
+  const uint8_t panelIndex =
+      candidates[hal::randomRange(0, static_cast<long>(count))];
+  _glitch.active = true;
+  _glitch.panelIndex = panelIndex;
+  _glitch.originalDuty = _panels[panelIndex].currentDuty();
+  _glitch.endMs =
+      now + static_cast<uint32_t>(
+                hal::randomRange(static_cast<long>(cfg::kGlitchMinDurationMs),
+                                 static_cast<long>(cfg::kGlitchMaxDurationMs)));
+  _glitch.nextFlickerMs = now;
+  scheduleNextGlitch();
+
+  if (_observer != nullptr) {
+    _observer->onEffectStateChanged();
+  }
+  return true;
 }
 
 void EffectsManager::updateGlitch() {
-  const unsigned long now = millis();
+  const uint32_t now = hal::nowMs();
 
   if (!_glitch.active) {
-    if (now - _glitchLastMs < _glitchIntervalMs) {
-      return;
-    }
+    if (now - _glitchLastMs < _glitchIntervalMs) return;
     scheduleNextGlitch();
 
-    if (_sunriseActive || _sunsetActive || _wave.active ||
-        _breathing.active) {
-      return;
-    }
-
-    uint8_t candidates[cfg::kPanelCount];
-    uint8_t count = 0;
-    for (uint8_t i = 0; i < _panelCount; ++i) {
-      if (_panels[i].isOn() && !_panels[i].isFading()) {
-        candidates[count++] = i;
-      }
-    }
-    if (count == 0) {
-      return;
-    }
-
-    const uint8_t panelIndex = candidates[random(0, count)];
-    _glitch.active = true;
-    _glitch.panelIndex = panelIndex;
-    _glitch.originalDuty = _panels[panelIndex].currentDuty();
-    _glitch.endMs =
-        now + static_cast<unsigned long>(
-                  random(static_cast<long>(cfg::kGlitchMinDurationMs),
-                         static_cast<long>(cfg::kGlitchMaxDurationMs)));
-    _glitch.nextFlickerMs = now;
+    if (!config.glitchEnabled()) return;
+    triggerGlitchNow();
     return;
   }
 
   if (!_panels[_glitch.panelIndex].isOn() ||
       _panels[_glitch.panelIndex].isFading()) {
-    cancelGlitch();
+    cancelGlitch(false);
     return;
   }
 
-  if (static_cast<long>(now - _glitch.endMs) >= 0) {
+  if (static_cast<int32_t>(now - _glitch.endMs) >= 0) {
     _panels[_glitch.panelIndex].setRawPwm(_glitch.originalDuty);
     _glitch.active = false;
     scheduleNextGlitch();
+    if (_observer != nullptr) {
+      _observer->onEffectStateChanged();
+    }
     return;
   }
 
-  if (static_cast<long>(now - _glitch.nextFlickerMs) >= 0) {
+  if (static_cast<int32_t>(now - _glitch.nextFlickerMs) >= 0) {
     uint16_t duty = 0;
-    if (random(0, 10) > 5) {
+    if (hal::randomRange(0, 10) > 5) {
       duty = 0;
     } else {
-      duty = static_cast<uint16_t>(_glitch.originalDuty / random(2, 5));
+      duty = static_cast<uint16_t>(_glitch.originalDuty /
+                                   hal::randomRange(2, 5));
     }
     _panels[_glitch.panelIndex].setRawPwm(duty);
-    _glitch.nextFlickerMs = now + static_cast<unsigned long>(random(30, 100));
+    _glitch.nextFlickerMs =
+        now + static_cast<uint32_t>(hal::randomRange(30, 100));
   }
 }
 
-void EffectsManager::cancelGlitch() {
-  if (!_glitch.active) {
-    return;
-  }
+void EffectsManager::cancelGlitch(bool restorePwm) {
+  if (!_glitch.active) return;
 
-  _panels[_glitch.panelIndex].setRawPwm(_glitch.originalDuty);
+  if (restorePwm && _panels[_glitch.panelIndex].isOn()) {
+    _panels[_glitch.panelIndex].setRawPwm(_glitch.originalDuty);
+  }
   _glitch.active = false;
   scheduleNextGlitch();
-  Serial.println("EFFECTS: glitch cancelled, PWM restored");
+  if (_observer != nullptr) {
+    _observer->onEffectStateChanged();
+  }
+  FLOWERS_LOGLN("EFFECTS: glitch cancelled");
 }
 
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
 void EffectsManager::cancelTransientEffects() {
-  cancelGlitch();
+  cancelGlitch(true);
   cancelBreathingWave();
+  finishCandleEffect(true);
 }
 
-void EffectsManager::resetBreathingSchedule() {
-  _breathingLastMs = millis();
-  _breathingIntervalMs =
-      static_cast<unsigned long>(
-          random(cfg::kBreathingMinSec, cfg::kBreathingMaxSec)) *
+void EffectsManager::resetAutoEffectSchedule() {
+  _autoEffectLastMs = hal::nowMs();
+  _autoEffectIntervalMs =
+      static_cast<uint32_t>(
+          hal::randomRange(cfg::kBreathingMinSec, cfg::kBreathingMaxSec)) *
       1000UL;
 }
 
 void EffectsManager::scheduleNextGlitch() {
-  _glitchLastMs = millis();
-  _glitchIntervalMs = static_cast<unsigned long>(
-      random(static_cast<long>(cfg::kGlitchMinIntervalMs),
-             static_cast<long>(cfg::kGlitchMaxIntervalMs)));
+  _glitchLastMs = hal::nowMs();
+  _glitchIntervalMs = static_cast<uint32_t>(
+      hal::randomRange(static_cast<long>(cfg::kGlitchMinIntervalMs),
+                       static_cast<long>(cfg::kGlitchMaxIntervalMs)));
 }
