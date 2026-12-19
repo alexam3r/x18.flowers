@@ -64,6 +64,7 @@ class FlowersNetworkManager : public IEffectsObserver {
   void rememberGlobalBrightness(uint8_t percent);
   void flushBrightnessSave(bool force = false);
   void checkHeapHealth();
+  bool shouldPublishTransitionStatus() const;
 
   void publishAllStates();
   void handleMessage(char* topic, uint8_t* payload, unsigned int length);
@@ -116,6 +117,10 @@ class FlowersNetworkManager : public IEffectsObserver {
   bool _lastGroupTop = false;
   bool _lastGroupBottom = false;
 
+  bool _hasPublishedTransitionSnapshot = false;
+  uint8_t _lastPublishedProgress = 0;
+  uint8_t _lastPublishedActual[cfg::kPanelCount] = {};
+
   // Off-stack buffer for zero-allocation JSON telemetry serialization.
-  char _statusBuf[768] = {};
+  char _statusBuf[1024] = {};
 };

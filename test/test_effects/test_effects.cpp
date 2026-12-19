@@ -361,6 +361,157 @@ void test_candle_and_glitch_exact_pwm_restore() {
   }
 }
 
+void test_actual_brightness_and_transition_status() {
+  // 1. All panels OFF -> idle transition and zero actual brightness.
+  TransitionStatus tr = effects.transitionStatus();
+  TEST_ASSERT_EQUAL_STRING("none", tr.mode);
+  TEST_ASSERT_EQUAL_UINT8(0, tr.progress);
+  TEST_ASSERT_EQUAL_UINT16(0, tr.remainingMin);
+  TEST_ASSERT_EQUAL_UINT8(0, effects.overallActualBrightness());
+  for (uint8_t i = 0; i < cfg::kPanelCount; ++i) {
+    TEST_ASSERT_EQUAL_UINT8(0, effects.panelActualBrightness(i));
+  }
+
+  // 2. Sunrise (10 min, saved setpoints {100, 80, 65, 50, 40}).
+  TEST_ASSERT_TRUE(config.setSunriseMinutes(10));
+  const uint8_t saved[cfg::kPanelCount] = {100, 80, 65, 50, 40};
+  for (uint8_t i = 0; i < cfg::kPanelCount; ++i) {
+    panels[i].setBrightnessPercent(static_cast<float>(saved[i]));
+  }
+  TEST_ASSERT_TRUE(effects.startSunrise());
+
+  tr = effects.transitionStatus();
+  TEST_ASSERT_EQUAL_STRING("sunrise", tr.mode);
+  TEST_ASSERT_EQUAL_UINT8(0, tr.progress);
+  TEST_ASSERT_EQUAL_UINT16(10, tr.remainingMin);
+  TEST_ASSERT_EQUAL_UINT8(0, effects.overallActualBrightness());
+  for (uint8_t i = 0; i < cfg::kPanelCount; ++i) {
+    TEST_ASSERT_EQUAL_UINT8(0, effects.panelActualBrightness(i));
+  }
+
+  // At t = 1000 ms (0.167% -> raw 0.07..0.17%): every panel rounds UP to 1.
+  tickAll(500, 1000);
+  tr = effects.transitionStatus();
+  TEST_ASSERT_EQUAL_STRING("sunrise", tr.mode);
+  TEST_ASSERT_EQUAL_UINT16(10, tr.remainingMin);
+  TEST_ASSERT_EQUAL_UINT8(1, effects.overallActualBrightness());
+  for (uint8_t i = 0; i < cfg::kPanelCount; ++i) {
+    TEST_ASSERT_EQUAL_UINT8(1, effects.panelActualBrightness(i));
+  }
+
+  // At t = 300000 ms (50% progress).
+  tickAll(1000, 299000);
+  tr = effects.transitionStatus();
+  TEST_ASSERT_EQUAL_STRING("sunrise", tr.mode);
+  TEST_ASSERT_EQUAL_UINT8(50, tr.progress);
+  TEST_ASSERT_EQUAL_UINT16(5, tr.remainingMin);
+  const uint8_t expectedMid[cfg::kPanelCount] = {50, 40, 33, 25, 20};
+  for (uint8_t i = 0; i < cfg::kPanelCount; ++i) {
+    TEST_ASSERT_EQUAL_UINT8(expectedMid[i], effects.panelActualBrightness(i));
+  }
+  TEST_ASSERT_EQUAL_UINT8(34, effects.overallActualBrightness());
+
+  // Partial manual override: panel 0 -> 70%, top light (2..4) -> OFF.
+  effects.onManualOverrideForPanel(0, false);
+  panels[0].setBrightnessPercent(70.0f, 0.2f);
+  effects.setTopLight(false);
+  tickAll(20, 220);
+  TEST_ASSERT_EQUAL_UINT8(70, effects.panelActualBrightness(0));
+  TEST_ASSERT_EQUAL_UINT8(40, effects.panelActualBrightness(1));
+  TEST_ASSERT_EQUAL_UINT8(0, effects.panelActualBrightness(2));
+  TEST_ASSERT_EQUAL_UINT8(0, effects.panelActualBrightness(3));
+  TEST_ASSERT_EQUAL_UINT8(0, effects.panelActualBrightness(4));
+  TEST_ASSERT_EQUAL_UINT8(55, effects.overallActualBrightness());
+
+  // Finish sunrise -> mode returns to "none".
+  tickAll(1000, 300000);
+  tr = effects.transitionStatus();
+  TEST_ASSERT_EQUAL_STRING("none", tr.mode);
+  TEST_ASSERT_EQUAL_UINT8(0, tr.progress);
+  TEST_ASSERT_EQUAL_UINT16(0, tr.remainingMin);
+
+  // 3. Sunset (10 min, panels ON at {100, 80, 60, 40, 20}).
+  TEST_ASSERT_TRUE(config.setSunsetMinutes(10));
+  const uint8_t levels[cfg::kPanelCount] = {100, 80, 60, 40, 20};
+  turnAllPanelsOnSteady(levels);
+  TEST_ASSERT_TRUE(effects.startSunset());
+
+  tr = effects.transitionStatus();
+  TEST_ASSERT_EQUAL_STRING("sunset", tr.mode);
+  TEST_ASSERT_EQUAL_UINT8(0, tr.progress);
+  TEST_ASSERT_EQUAL_UINT16(10, tr.remainingMin);
+  TEST_ASSERT_EQUAL_UINT8(60, effects.overallActualBrightness());
+  for (uint8_t i = 0; i < cfg::kPanelCount; ++i) {
+    TEST_ASSERT_EQUAL_UINT8(levels[i], effects.panelActualBrightness(i));
+  }
+
+  // At t = 300000 ms (50% progress).
+  tickAll(1000, 300000);
+  tr = effects.transitionStatus();
+  TEST_ASSERT_EQUAL_STRING("sunset", tr.mode);
+  TEST_ASSERT_EQUAL_UINT8(50, tr.progress);
+  TEST_ASSERT_EQUAL_UINT16(5, tr.remainingMin);
+  const uint8_t expectedSunsetMid[cfg::kPanelCount] = {50, 40, 30, 20, 10};
+  for (uint8_t i = 0; i < cfg::kPanelCount; ++i) {
+    TEST_ASSERT_EQUAL_UINT8(expectedSunsetMid[i],
+                            effects.panelActualBrightness(i));
+  }
+  TEST_ASSERT_EQUAL_UINT8(30, effects.overallActualBrightness());
+
+  // At t = 599000 ms (1 s left -> raw 0.03..0.17%): rounds UP to 1.
+  tickAll(1000, 299000);
+  tr = effects.transitionStatus();
+  TEST_ASSERT_EQUAL_STRING("sunset", tr.mode);
+  TEST_ASSERT_EQUAL_UINT8(100, tr.progress);
+  TEST_ASSERT_EQUAL_UINT16(1, tr.remainingMin);
+  for (uint8_t i = 0; i < cfg::kPanelCount; ++i) {
+    TEST_ASSERT_EQUAL_UINT8(1, effects.panelActualBrightness(i));
+  }
+  TEST_ASSERT_EQUAL_UINT8(1, effects.overallActualBrightness());
+
+  // Complete sunset (t = 600000 ms).
+  tickAll(100, 1000);
+  tr = effects.transitionStatus();
+  TEST_ASSERT_EQUAL_STRING("none", tr.mode);
+  TEST_ASSERT_EQUAL_UINT8(0, tr.progress);
+  TEST_ASSERT_EQUAL_UINT16(0, tr.remainingMin);
+  TEST_ASSERT_EQUAL_UINT8(0, effects.overallActualBrightness());
+  for (uint8_t i = 0; i < cfg::kPanelCount; ++i) {
+    TEST_ASSERT_EQUAL_UINT8(0, effects.panelActualBrightness(i));
+  }
+
+  // 4. Decorative effects (breathing, candle, glitch) do not alter
+  // actual_brightness or transition status.
+  turnAllPanelsOnSteady(levels);
+  TEST_ASSERT_TRUE(config.setWaveMinPercent(15));
+  TEST_ASSERT_TRUE(effects.startBreathingWave());
+  tickAll(50, 2000);
+  TEST_ASSERT_EQUAL_STRING("none", effects.transitionStatus().mode);
+  for (uint8_t i = 0; i < cfg::kPanelCount; ++i) {
+    TEST_ASSERT_EQUAL_UINT8(levels[i], effects.panelActualBrightness(i));
+  }
+  TEST_ASSERT_EQUAL_UINT8(60, effects.overallActualBrightness());
+  effects.stopBreathingWave();
+  tickAll(50, 2500);
+
+  TEST_ASSERT_TRUE(effects.startEffect(EffectKind::Candle));
+  tickAll(50, 3000);
+  TEST_ASSERT_EQUAL_STRING("none", effects.transitionStatus().mode);
+  for (uint8_t i = 0; i < cfg::kPanelCount; ++i) {
+    TEST_ASSERT_EQUAL_UINT8(levels[i], effects.panelActualBrightness(i));
+  }
+  effects.stopActiveEffect();
+  tickAll(50, 2500);
+
+  TEST_ASSERT_TRUE(effects.startEffect(EffectKind::Glitch));
+  tickAll(20, 100);
+  TEST_ASSERT_EQUAL_STRING("none", effects.transitionStatus().mode);
+  for (uint8_t i = 0; i < cfg::kPanelCount; ++i) {
+    TEST_ASSERT_EQUAL_UINT8(levels[i], effects.panelActualBrightness(i));
+  }
+  effects.stopActiveEffect();
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_config_ranges_match_contract);
@@ -372,5 +523,6 @@ int main(int, char**) {
   RUN_TEST(test_group_anti_echo_preserves_active_effect);
   RUN_TEST(test_breathing_wave_depth_jitter_and_floor_clamp);
   RUN_TEST(test_candle_and_glitch_exact_pwm_restore);
+  RUN_TEST(test_actual_brightness_and_transition_status);
   return UNITY_END();
 }

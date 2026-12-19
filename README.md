@@ -345,39 +345,71 @@ PWM = round(Y * 4095)
 
 ### 6.3. Телеметрия
 
-Топик `home/flat7/flowers/status`, каждые **10 секунд**, `retain = false`:
+Топик `home/flat7/flowers/status`, каждые **10 секунд** в обычном режиме
+(во время активного «Рассвета»/«Заката» — при изменении `actual_brightness`
+или `transition.progress` ≥ 1 %, не чаще **1 раза в 15 секунд**; а также
+немедленно при старте/завершении/прерывании перехода и при ручных командах
+состояния/яркости), `retain = false`:
 
 ```json
 {
   "system": {
     "free_ram": 224224,
+    "min_free_ram": 218000,
+    "max_alloc_ram": 180000,
     "uptime": 396350,
     "reset_reason": "SW",
     "rssi": -58,
     "sunrise_mode": "OFF",
-    "sunset_mode": "OFF"
+    "sunset_mode": "OFF",
+    "effect": "none"
   },
   "config": {
     "fade_s": 2.0,
-    "int_s": 0.5
+    "int_s": 0.5,
+    "wave_min": 15,
+    "sunrise_min": 120,
+    "sunset_min": 120,
+    "auto_effects": "ON",
+    "glitch": "ON"
   },
   "brightness": 100,
+  "actual_brightness": 100,
+  "transition": {
+    "mode": "none",
+    "progress": 0,
+    "remaining_min": 0
+  },
   "panels": {
-    "p1": { "state": "ON", "brightness": 100 },
-    "p2": { "state": "ON", "brightness": 100 },
-    "p3": { "state": "OFF", "brightness": 70 },
-    "p4": { "state": "OFF", "brightness": 40 },
-    "p5": { "state": "OFF", "brightness": 25 }
+    "p1": { "state": "ON", "brightness": 100, "actual_brightness": 100 },
+    "p2": { "state": "ON", "brightness": 100, "actual_brightness": 100 },
+    "p3": { "state": "OFF", "brightness": 70, "actual_brightness": 0 },
+    "p4": { "state": "OFF", "brightness": 40, "actual_brightness": 0 },
+    "p5": { "state": "OFF", "brightness": 25, "actual_brightness": 0 }
   }
 }
 ```
 
 Особенности:
 
-- `panels.pN` — объект с двумя полями: `state` (`"ON"`/`"OFF"`) и
-  `brightness` (1–100 %). Яркость — это **уставка полки**, а не мгновенный
-  уровень ШИМ во время фейдинга. У выключенной полки уставка сохраняется:
-  именно она будет восстановлена при следующем включении.
+- `panels.pN` — объект с полями `state` (`"ON"`/`"OFF"`), `brightness`
+  (1–100 %, целевая **уставка полки**, не меняется при эффектах/переходах) и
+  `actual_brightness` (0–100 %, **фактическая базовая яркость** с учётом
+  включённости и текущего коэффициента «Рассвета»/«Заката»; для выключенной
+  полки `0`; значения `0.1..0.9 %` во время перехода округляются вверх до `1`,
+  чтобы Home Assistant видел светящуюся полку ненулевой).
+- Верхнеуровневый `actual_brightness` (0–100 %) — среднее арифметическое
+  `actual_brightness` по включённым полкам (или `0`, если все выключены).
+  `actual_brightness` намеренно **не учитывает** мгновенные кадры декоративных
+  эффектов (`breathing`, `candle`, `glitch`), чтобы избежать скачков и спама.
+- `transition` — состояние длительного перехода: `mode` (`"none"`, `"sunrise"`
+  или `"sunset"`), `progress` (`0..100` %, `0` при `"none"`), `remaining_min`
+  (целое число оставшихся минут с округлением вверх, `0` при `"none"`).
+- Существующие топики `brightness_state`, `panel_N/brightness_state` и поля
+  `brightness` / `panels.pN.brightness` сохраняют прежнее поведение (целевые
+  уставки) для полной обратной совместимости.
+- MQTT-буфер (`PubSubClient`) и статический буфер сериализации `_statusBuf`
+  увеличены до **1024 байт** (расширенный JSON занимает ~650–750 байт).
 - `reset_reason` — причина последней перезагрузки из `esp_reset_reason()`:
   `POWERON`, `SW` (программный `ESP.restart()` — watchdog или команда
   `config/reboot`), `PANIC`, `INT_WDT`, `TASK_WDT`, `WDT`, `DEEPSLEEP`,
@@ -1070,6 +1102,25 @@ MySQL/Node-RED, очистка retained-команд) проверена сбо�
 ---
 
 ## 12. Журнал изменений
+
+### v2.4 — фактическая яркость и прогресс «Рассвета»/«Заката» в `status`
+
+- **Новые поля в `home/flat7/flowers/status`:** добавлены верхнеуровневый
+  `actual_brightness` (среднее по включённым полкам, `0..100 %`),
+  `panels.pN.actual_brightness` (текущая базовая яркость полки с учётом
+  «Рассвета»/«Заката», округление `0.1..0.9 %` вверх до `1`, `0` при OFF) и
+  блок `transition` (`mode`: `"none"`/`"sunrise"`/`"sunset"`, `progress`:
+  `0..100`, `remaining_min`: округление вверх).
+- **Обратная совместимость:** `brightness_state`, `panel_N/brightness_state`,
+  `brightness` и `panels.pN.brightness` по-прежнему отражают целевые уставки.
+- **Изоляция от декоративных эффектов:** `actual_brightness` не зависит от
+  мгновенных кадров `breathing`, `candle` и `glitch`.
+- **Троттлинг и буфер:** во время «Рассвета»/«Заката» `status` публикуется при
+  изменении `actual_brightness` или `transition.progress` ≥ 1 %, не чаще 1 раза
+  в 15 с (и сразу при старте/завершении/прерывании перехода или ручной
+  команде). Буферы `kMqttBufferSize` и `_statusBuf` увеличены до 1024 байт.
+- **Тесты:** добавлен host-тест `test_actual_brightness_and_transition_status`
+  (`test_effects`: 10/10, всего 17/17).
 
 ### v2.3 — DHCP-имя хоста `ESP-Flowers` и профиль OTA для VS Code
 

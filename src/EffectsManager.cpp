@@ -45,6 +45,15 @@ float rollWaveFloorPercent() {
   // randomRange is [min, max), so high + 1 makes the upper bound inclusive.
   return static_cast<float>(hal::randomRange(low, high + 1));
 }
+
+uint8_t roundActualPercent(float value) {
+  if (!(value > 0.0f)) return 0;
+  if (value < 1.0f) return 1;  // 0.1..0.9% rounds up to 1% so HA sees a lit shelf
+  const long rounded = std::lroundf(value);
+  if (rounded < 1) return 1;
+  if (rounded > 100) return 100;
+  return static_cast<uint8_t>(rounded);
+}
 }  // namespace
 
 const char* effectKindName(EffectKind kind) {
@@ -153,40 +162,122 @@ void EffectsManager::update() {
   updateGlitch();
 }
 
-void EffectsManager::onManualOverride() {
+TransitionStatus EffectsManager::transitionStatus() const {
+  TransitionStatus status;
+  if (!_sunriseActive && !_sunsetActive) {
+    return status;
+  }
+
+  const bool isSunrise = _sunriseActive;
+  status.mode = isSunrise ? "sunrise" : "sunset";
+  const uint32_t startMs = isSunrise ? _sunriseStartMs : _sunsetStartMs;
+  const uint32_t durationMs =
+      isSunrise ? _sunriseDurationMs : _sunsetDurationMs;
+  const uint32_t elapsed = hal::nowMs() - startMs;
+
+  if (durationMs == 0 || elapsed >= durationMs) {
+    status.progress = 100;
+    status.remainingMin = 0;
+    return status;
+  }
+
+  const float ratio =
+      static_cast<float>(elapsed) / static_cast<float>(durationMs);
+  long progress = std::lroundf(ratio * 100.0f);
+  if (progress < 0) progress = 0;
+  if (progress > 100) progress = 100;
+  status.progress = static_cast<uint8_t>(progress);
+
+  const uint32_t remainingMs = durationMs - elapsed;
+  status.remainingMin = static_cast<uint16_t>((remainingMs + 59999UL) / 60000UL);
+  return status;
+}
+
+uint8_t EffectsManager::panelActualBrightness(uint8_t panelIndex) const {
+  if (_panels == nullptr || panelIndex >= _panelCount ||
+      !_panels[panelIndex].isOn()) {
+    return 0;
+  }
+
+  if (_sunriseActive && _sunrisePanelActive[panelIndex]) {
+    float progress = 1.0f;
+    if (_sunriseDurationMs > 0) {
+      const uint32_t elapsed = hal::nowMs() - _sunriseStartMs;
+      progress = (elapsed >= _sunriseDurationMs)
+                     ? 1.0f
+                     : (static_cast<float>(elapsed) /
+                        static_cast<float>(_sunriseDurationMs));
+    }
+    return roundActualPercent(_sunriseTargetPercent[panelIndex] * progress);
+  }
+
+  if (_sunsetActive && _sunsetPanelActive[panelIndex]) {
+    float progress = 1.0f;
+    if (_sunsetDurationMs > 0) {
+      const uint32_t elapsed = hal::nowMs() - _sunsetStartMs;
+      progress = (elapsed >= _sunsetDurationMs)
+                     ? 1.0f
+                     : (static_cast<float>(elapsed) /
+                        static_cast<float>(_sunsetDurationMs));
+    }
+    return roundActualPercent(_sunsetStartPercent[panelIndex] *
+                              (1.0f - progress));
+  }
+
+  // Steady ON, short fade, or decorative effects (breathing/candle/glitch):
+  // report the base setpoint so effects never cause MQTT jumps or spam.
+  return roundActualPercent(_panels[panelIndex].brightnessPercent());
+}
+
+uint8_t EffectsManager::overallActualBrightness() const {
+  if (_panels == nullptr || _panelCount == 0) return 0;
+
+  uint32_t sum = 0;
+  uint8_t activeCount = 0;
+  for (uint8_t i = 0; i < _panelCount; ++i) {
+    if (!_panels[i].isOn()) continue;
+    sum += panelActualBrightness(i);
+    ++activeCount;
+  }
+  if (activeCount == 0) return 0;
+  return static_cast<uint8_t>((sum + activeCount / 2u) / activeCount);
+}
+
+void EffectsManager::onManualOverride(bool notifyStatus) {
   cancelTransientEffects();
   cancelAllCascades();
 
-  bool notifyStatus = false;
+  bool notifyStatusChanged = false;
   if (cancelSunriseSilent()) {
     if (_observer != nullptr) _observer->onSunriseStateChanged();
-    notifyStatus = true;
+    notifyStatusChanged = true;
   }
   if (cancelSunsetSilent()) {
     if (_observer != nullptr) _observer->onSunsetStateChanged();
-    notifyStatus = true;
+    notifyStatusChanged = true;
   }
-  if (notifyStatus && _observer != nullptr) {
+  if (notifyStatus && notifyStatusChanged && _observer != nullptr) {
     _observer->onStatusChanged();
   }
 }
 
-void EffectsManager::onManualOverrideForPanel(uint8_t panelIndex) {
+void EffectsManager::onManualOverrideForPanel(uint8_t panelIndex,
+                                              bool notifyStatus) {
   cancelTransientEffects();
   if (panelIndex < _panelCount) {
     _pending[panelIndex].active = false;
   }
 
-  bool notifyStatus = false;
+  bool notifyStatusChanged = false;
   if (cancelSunrisePanelSilent(panelIndex)) {
     if (_observer != nullptr) _observer->onSunriseStateChanged();
-    notifyStatus = true;
+    notifyStatusChanged = true;
   }
   if (cancelSunsetPanelSilent(panelIndex)) {
     if (_observer != nullptr) _observer->onSunsetStateChanged();
-    notifyStatus = true;
+    notifyStatusChanged = true;
   }
-  if (notifyStatus && _observer != nullptr) {
+  if (notifyStatus && notifyStatusChanged && _observer != nullptr) {
     _observer->onStatusChanged();
   }
 }
@@ -664,6 +755,9 @@ void EffectsManager::scheduleCascade(const uint8_t* sequence, uint8_t count,
 
   if (_observer != nullptr) {
     _observer->onGroupStatesMayHaveChanged();
+    if (!anyCascadeActive()) {
+      _observer->onStatusChanged();
+    }
   }
 }
 
@@ -685,6 +779,9 @@ void EffectsManager::updateCascades() {
 
   if (anyExecuted && _observer != nullptr) {
     _observer->onGroupStatesMayHaveChanged();
+    if (!anyCascadeActive()) {
+      _observer->onStatusChanged();
+    }
   }
 }
 

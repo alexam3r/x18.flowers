@@ -20,7 +20,7 @@ constexpr uint32_t kMqttMinRetryMs = 5000;
 constexpr uint32_t kMqttMaxRetryMs = 30000;
 constexpr uint32_t kMqttTcpTimeoutMs = 250;
 constexpr uint16_t kMqttSocketTimeoutSec = 1;
-constexpr uint16_t kMqttBufferSize = 768;
+constexpr uint16_t kMqttBufferSize = 1024;
 
 // Wi-Fi recovery ladder (no MCU reboot, lights stay ON uninterrupted):
 //   0..60 s: soft WiFi.reconnect() with backoff 15 s -> 30 s
@@ -195,8 +195,15 @@ void FlowersNetworkManager::update() {
     _mqtt.loop();
     publishGroupStates();
 
-    if (millis() - _lastTelemetryMs >= cfg::kTelemetryIntervalMs) {
-      _lastTelemetryMs = millis();
+    const bool inTransition =
+        (_effects != nullptr) && _effects->transitionActive();
+    const uint32_t elapsed = millis() - _lastTelemetryMs;
+    if (inTransition) {
+      if (elapsed >= cfg::kTransitionStatusMinIntervalMs &&
+          shouldPublishTransitionStatus()) {
+        publishStatus();
+      }
+    } else if (elapsed >= cfg::kTelemetryIntervalMs) {
       publishStatus();
     }
   }
@@ -687,6 +694,21 @@ void FlowersNetworkManager::publishGroupStates(bool force) {
   }
 }
 
+bool FlowersNetworkManager::shouldPublishTransitionStatus() const {
+  if (_effects == nullptr || _panels == nullptr) return false;
+  if (!_hasPublishedTransitionSnapshot) return true;
+
+  const TransitionStatus tr = _effects->transitionStatus();
+  if (tr.progress != _lastPublishedProgress) return true;
+
+  for (uint8_t i = 0; i < _panelCount; ++i) {
+    if (_effects->panelActualBrightness(i) != _lastPublishedActual[i]) {
+      return true;
+    }
+  }
+  return false;
+}
+
 void FlowersNetworkManager::publishStatus() {
   if (!_mqtt.connected() || _panels == nullptr) return;
 
@@ -696,6 +718,33 @@ void FlowersNetworkManager::publishStatus() {
       (_effects != nullptr) ? _effects->activeEffectName() : "none";
   const unsigned long long uptimeSec =
       static_cast<unsigned long long>(esp_timer_get_time() / 1000000ULL);
+
+  TransitionStatus tr;
+  uint8_t actualPerPanel[cfg::kPanelCount] = {};
+  uint8_t overallActual = 0;
+
+  if (_effects != nullptr) {
+    tr = _effects->transitionStatus();
+    for (uint8_t i = 0; i < _panelCount; ++i) {
+      actualPerPanel[i] = _effects->panelActualBrightness(i);
+    }
+    overallActual = _effects->overallActualBrightness();
+  } else {
+    uint32_t sum = 0;
+    uint8_t activeCount = 0;
+    for (uint8_t i = 0; i < _panelCount; ++i) {
+      if (!_panels[i].isOn()) continue;
+      const long rounded = std::lroundf(_panels[i].brightnessPercent());
+      const uint8_t value =
+          (rounded < 0) ? 0 : ((rounded > 100) ? 100 : static_cast<uint8_t>(rounded));
+      actualPerPanel[i] = value;
+      sum += value;
+      ++activeCount;
+    }
+    if (activeCount > 0) {
+      overallActual = static_cast<uint8_t>((sum + activeCount / 2u) / activeCount);
+    }
+  }
 
   // Zero-allocation serialization directly into off-stack member buffer
   // eliminates all heap churn in loop() over multi-month uptime.
@@ -707,7 +756,8 @@ void FlowersNetworkManager::publishStatus() {
       "\"effect\":\"%s\"},\"config\":{\"fade_s\":%.2f,\"int_s\":%.2f,"
       "\"wave_min\":%u,\"sunrise_min\":%u,\"sunset_min\":%u,"
       "\"auto_effects\":\"%s\",\"glitch\":\"%s\"},\"brightness\":%d,"
-      "\"panels\":{",
+      "\"actual_brightness\":%u,\"transition\":{\"mode\":\"%s\","
+      "\"progress\":%u,\"remaining_min\":%u},\"panels\":{",
       static_cast<unsigned long>(ESP.getFreeHeap()),
       static_cast<unsigned long>(ESP.getMinFreeHeap()),
       static_cast<unsigned long>(ESP.getMaxAllocHeap()), uptimeSec,
@@ -719,7 +769,10 @@ void FlowersNetworkManager::publishStatus() {
       static_cast<unsigned>(config.sunriseMinutes()),
       static_cast<unsigned>(config.sunsetMinutes()),
       config.breathingEnabled() ? "ON" : "OFF",
-      config.glitchEnabled() ? "ON" : "OFF", _globalBrightnessPercent);
+      config.glitchEnabled() ? "ON" : "OFF", _globalBrightnessPercent,
+      static_cast<unsigned>(overallActual), tr.mode,
+      static_cast<unsigned>(tr.progress),
+      static_cast<unsigned>(tr.remainingMin));
 
   if (pos < 0 || static_cast<size_t>(pos) >= sizeof(_statusBuf)) {
     Serial.println("NET: status JSON overflowed buffer");
@@ -729,10 +782,12 @@ void FlowersNetworkManager::publishStatus() {
   for (uint8_t i = 0; i < _panelCount; ++i) {
     const int n = std::snprintf(
         _statusBuf + pos, sizeof(_statusBuf) - static_cast<size_t>(pos),
-        "%s\"p%u\":{\"state\":\"%s\",\"brightness\":%d}",
+        "%s\"p%u\":{\"state\":\"%s\",\"brightness\":%d,"
+        "\"actual_brightness\":%u}",
         (i == 0) ? "" : ",", static_cast<unsigned>(i + 1),
         _panels[i].isOn() ? "ON" : "OFF",
-        static_cast<int>(std::lroundf(_panels[i].brightnessPercent())));
+        static_cast<int>(std::lroundf(_panels[i].brightnessPercent())),
+        static_cast<unsigned>(actualPerPanel[i]));
     if (n < 0 || static_cast<size_t>(pos + n) >= sizeof(_statusBuf)) {
       Serial.println("NET: status JSON overflowed buffer");
       return;
@@ -750,7 +805,15 @@ void FlowersNetworkManager::publishStatus() {
 
   if (!_mqtt.publish(cfg::kTopicStatus, _statusBuf, false)) {
     Serial.printf("NET: failed to publish status (%d bytes)\n", pos);
+    return;
   }
+
+  _lastTelemetryMs = millis();
+  _lastPublishedProgress = tr.progress;
+  for (uint8_t i = 0; i < _panelCount; ++i) {
+    _lastPublishedActual[i] = actualPerPanel[i];
+  }
+  _hasPublishedTransitionSnapshot = true;
 }
 
 void FlowersNetworkManager::publishAllStates() {
@@ -983,11 +1046,12 @@ void FlowersNetworkManager::handlePanelPower(LedPanel& panel,
   Serial.printf("MQTT: panel_%u -> %s\n", static_cast<unsigned>(panel.id()),
                 requested ? "ON" : "OFF");
   if (_effects != nullptr) {
-    _effects->onManualOverrideForPanel(panelIdx);
+    _effects->onManualOverrideForPanel(panelIdx, false);
   }
   panel.setOn(requested, config.fadeTimeSec());
   publishPanelState(panel);
   publishGroupStates();
+  publishStatus();
 }
 
 void FlowersNetworkManager::handlePanelBrightness(LedPanel& panel,
@@ -1013,11 +1077,12 @@ void FlowersNetworkManager::handlePanelBrightness(LedPanel& panel,
   Serial.printf("MQTT: panel_%u brightness -> %d%%\n",
                 static_cast<unsigned>(panel.id()), value);
   if (_effects != nullptr) {
-    _effects->onManualOverrideForPanel(panelIdx);
+    _effects->onManualOverrideForPanel(panelIdx, false);
   }
   panel.setBrightnessPercent(static_cast<float>(value), config.fadeTimeSec());
   publishPanelBrightness(panel);
   rememberPanelBrightness(panelIdx, static_cast<uint8_t>(value));
+  publishStatus();
 }
 
 void FlowersNetworkManager::handleGlobalBrightness(const char* message) {
@@ -1044,7 +1109,7 @@ void FlowersNetworkManager::handleGlobalBrightness(const char* message) {
 
   Serial.printf("MQTT: global brightness -> %d%%\n", value);
   if (_effects != nullptr) {
-    _effects->onManualOverride();
+    _effects->onManualOverride(false);
   }
   setGlobalBrightnessPercent(value);
   for (uint8_t i = 0; i < _panelCount; ++i) {
@@ -1054,6 +1119,7 @@ void FlowersNetworkManager::handleGlobalBrightness(const char* message) {
   }
   publishGlobalBrightness();
   rememberGlobalBrightness(static_cast<uint8_t>(value));
+  publishStatus();
 }
 
 void FlowersNetworkManager::handleFadeTime(const char* message) {

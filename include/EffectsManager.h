@@ -20,6 +20,13 @@ enum class EffectKind : uint8_t {
 const char* effectKindName(EffectKind kind);
 bool parseEffectKind(const char* name, EffectKind& out);
 
+// Effective transition state exposed for MQTT telemetry and Home Assistant.
+struct TransitionStatus {
+  const char* mode = "none";  // "none" | "sunrise" | "sunset"
+  uint8_t progress = 0;       // 0..100
+  uint16_t remainingMin = 0;  // ceil(remainingMs / 60000); 0 when mode == "none"
+};
+
 // Effects engine: per-panel cascade scheduler, symmetric NVS-based Sunrise and
 // Sunset, Breathing wave with configurable dip floor (+/-5% jitter), Candle
 // ambient flicker and Glitch generator.
@@ -55,8 +62,8 @@ class EffectsManager {
   void stopActiveEffect();
 
   // Manual overrides from MQTT commands.
-  void onManualOverride();
-  void onManualOverrideForPanel(uint8_t panelIndex);
+  void onManualOverride(bool notifyStatus = true);
+  void onManualOverrideForPanel(uint8_t panelIndex, bool notifyStatus = true);
 
   // Used by NetworkManager anti-echo: when a panel is visually driven by
   // Sunrise or Sunset, an ON or same-brightness command must still pass through
@@ -66,6 +73,10 @@ class EffectsManager {
 
   bool sunriseActive() const { return _sunriseActive; }
   bool sunsetActive() const { return _sunsetActive; }
+  bool transitionActive() const { return _sunriseActive || _sunsetActive; }
+  TransitionStatus transitionStatus() const;
+  uint8_t panelActualBrightness(uint8_t panelIndex) const;
+  uint8_t overallActualBrightness() const;
   bool breathingActive() const { return _breathing.active; }
   bool glitchActive() const { return _glitch.active; }
   float lastBreathingFloorPercent() const { return _breathing.floorPercent; }

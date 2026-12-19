@@ -89,6 +89,7 @@ constexpr char kTopicPanelBrightnessStateSuffix[] = "/brightness_state";
 // --- Timings ---------------------------------------------------------------
 constexpr uint32_t kBootUsbDelayMs = 5000;
 constexpr uint32_t kTelemetryIntervalMs = 10000;
+constexpr uint32_t kTransitionStatusMinIntervalMs = 15000;
 // Full Wi-Fi radio reset cadence when offline (no MCU reboot, lights stay ON).
 constexpr uint32_t kWifiRadioResetMs = 300000;
 constexpr uint32_t kWifiConnectRetryMs = 500;
